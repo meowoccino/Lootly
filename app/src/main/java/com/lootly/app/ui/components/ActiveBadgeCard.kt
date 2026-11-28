@@ -395,8 +395,9 @@ fun ActiveBadgeCard(
                 matched?.let { "${it.campaignName}::${it.badgeName}" }
             }
 
+            val maxListHeight = minOf(sortedEligible.size * 58, 220).dp
             val targetListHeight = if (eligibleExpanded && sortedEligible.isNotEmpty()) {
-                minOf(sortedEligible.size * 58, 220).dp
+                maxListHeight
             } else {
                 0.dp
             }
@@ -405,23 +406,30 @@ fun ActiveBadgeCard(
                 animationSpec = tween(durationMillis = 160, easing = FastOutSlowInEasing),
                 label = "eligibleListHeight"
             )
+            val eligibleListState = androidx.compose.foundation.lazy.rememberLazyListState()
 
-            if (animatedListHeight > 0.dp && sortedEligible.isNotEmpty()) {
+            if (sortedEligible.isNotEmpty() && (eligibleExpanded || animatedListHeight > 0.dp)) {
+                val revealFraction = if (maxListHeight > 0.dp) {
+                    (animatedListHeight / maxListHeight).coerceIn(0f, 1f)
+                } else 0f
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(animatedListHeight)
                         .clipToBounds()
+                        .graphicsLayer { alpha = revealFraction }
                 ) {
                     LazyColumn(
+                        state = eligibleListState,
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(minOf(sortedEligible.size * 58, 220).dp)
+                            .height(maxListHeight)
                             .padding(top = 6.dp)
                     ) {
                         itemsIndexed(
                             items = sortedEligible,
-                            key = { _, item -> "${item.campaignName}::${item.badgeName}" }
+                            key = { _, item -> "${item.campaignName}::${item.badgeName}" },
+                            contentType = { _, _ -> "eligible_row" }
                         ) { index, item ->
                             val itemKey = "${item.campaignName}::${item.badgeName}"
                             val isHighlighted = itemKey == highlightedKey
