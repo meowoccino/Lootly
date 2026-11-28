@@ -480,7 +480,7 @@ fun ActiveBadgeCard(
                                 Column(modifier = Modifier.weight(1f)) {
                                     Text(
                                         text = item.badgeName,
-                                        color = if (isHighlighted && !isUnlinked) Color(0xFFC4A1FF) else MinerColors.TextPrimary,
+                                        color = MinerColors.TextPrimary,
                                         fontSize = 13.sp,
                                         fontWeight = FontWeight.SemiBold,
                                         maxLines = 1,
