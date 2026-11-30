@@ -34,6 +34,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -48,6 +49,7 @@ import androidx.compose.ui.unit.sp
 import com.lootly.app.data.model.LogEntry
 import com.lootly.app.data.model.LogLevel
 import com.lootly.app.ui.theme.MinerColors
+import kotlinx.coroutines.flow.distinctUntilChanged
 
 @Composable
 fun LiveMinerConsoleCard(
@@ -63,6 +65,19 @@ fun LiveMinerConsoleCard(
         if (autoScroll && logs.isNotEmpty()) {
             listState.animateScrollToItem(logs.lastIndex)
         }
+    }
+
+    // When the console is resized (e.g. Eligible accordion folding/unfolding above it),
+    // immediately re-pin to the newest log line instead of waiting for the next one.
+    LaunchedEffect(autoScroll) {
+        snapshotFlow { listState.layoutInfo.viewportSize.height }
+            .distinctUntilChanged()
+            .collect {
+                val total = listState.layoutInfo.totalItemsCount
+                if (autoScroll && total > 0) {
+                    listState.scrollToItem(total - 1)
+                }
+            }
     }
 
     Surface(

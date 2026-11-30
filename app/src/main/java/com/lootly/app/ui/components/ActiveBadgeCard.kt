@@ -52,9 +52,12 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -65,6 +68,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -149,21 +153,19 @@ fun ActiveBadgeCard(
         label = "liquidFill"
     )
 
-    val wavePhase = if (!isPaused && fillFraction > 0.01f) {
-        val infinite = rememberInfiniteTransition(label = "liquidWave")
-        val anim by infinite.animateFloat(
-            initialValue = 0f,
-            targetValue = (2.0 * PI).toFloat(),
-            animationSpec = infiniteRepeatable(
-                animation = tween(durationMillis = 2600, easing = LinearEasing),
-                repeatMode = RepeatMode.Restart
-            ),
-            label = "wavePhase"
-        )
-        anim
-    } else {
-        0f
-    }
+    // Keep the wave phase as State and only read it inside the Canvas draw lambda,
+    // so the animation redraws the icon only instead of recomposing the whole card.
+    val waveShouldRun = !isPaused && fillFraction > 0.01f
+    val waveInfinite = rememberInfiniteTransition(label = "liquidWave")
+    val wavePhaseState = waveInfinite.animateFloat(
+        initialValue = 0f,
+        targetValue = (2.0 * PI).toFloat(),
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 2600, easing = LinearEasing),
+            repeatMode = RepeatMode.Restart
+        ),
+        label = "wavePhase"
+    )
 
     Surface(
         modifier = modifier.fillMaxWidth(),
@@ -172,8 +174,7 @@ fun ActiveBadgeCard(
         border = BorderStroke(1.dp, MinerColors.Hairline)
     ) {
         Column(
-            modifier = Modifier.padding(20.dp),
-            verticalArrangement = Arrangement.spacedBy(16.dp)
+            modifier = Modifier.padding(20.dp)
         ) {
             // Badge icon with Liquid Wave Fill + Title + Auto/Pinned pill + Subtitle
             Row(
@@ -193,6 +194,7 @@ fun ActiveBadgeCard(
                         Canvas(modifier = Modifier.fillMaxSize()) {
                             val w = size.width
                             val h = size.height
+                            val wavePhase = if (waveShouldRun) wavePhaseState.value else 0f
                             val baseY = h * (1f - fillFraction)
                             val amp = if (fillFraction >= 0.98f) 0f else 3.5.dp.toPx()
                             val path = Path().apply {
@@ -212,11 +214,16 @@ fun ActiveBadgeCard(
                         }
                     }
 
-                    val heroImageUrl = active?.badgeImageUrl?.takeIf { it.isNotBlank() }
+                    // Prefer the artwork of the exact active tier (campaign-level artwork can be
+                    // a different tier's icon for multi-tier campaigns).
+                    val heroImageUrl = active?.let { c ->
+                        snapshot.eligibleBadges.firstOrNull { item ->
+                            item.badgeName.equals(c.badgeName, ignoreCase = true)
+                        }?.badgeImageUrl?.takeIf { it.isNotBlank() }
+                    } ?: active?.badgeImageUrl?.takeIf { it.isNotBlank() }
                         ?: active?.let { c ->
                             snapshot.eligibleBadges.firstOrNull { item ->
-                                item.badgeName.equals(c.badgeName, ignoreCase = true) ||
-                                    item.campaignName.equals(c.campaignName, ignoreCase = true)
+                                item.campaignName.equals(c.campaignName, ignoreCase = true)
                             }?.badgeImageUrl?.takeIf { it.isNotBlank() }
                         }
 
@@ -283,6 +290,7 @@ fun ActiveBadgeCard(
 
             // Clean bare icon action bar
             HorizontalDivider(
+                modifier = Modifier.padding(vertical = 16.dp),
                 thickness = 0.5.dp,
                 color = Color(0xFF222534)
             )
@@ -397,35 +405,42 @@ fun ActiveBadgeCard(
             }
 
             val maxListHeight = minOf(sortedEligible.size * 58, 220).dp
-            val targetListHeight = if (eligibleExpanded && sortedEligible.isNotEmpty()) {
-                maxListHeight
-            } else {
-                0.dp
+            val wantOpen = eligibleExpanded && sortedEligible.isNotEmpty()
+            // Progress is read only in the layout/draw phases (never in composition),
+            // so expanding/collapsing doesn't recompose the card on every frame.
+            val reveal = remember { Animatable(0f) }
+            var listComposed by remember { mutableStateOf(false) }
+            LaunchedEffect(wantOpen) {
+                if (wantOpen) {
+                    listComposed = true
+                    reveal.animateTo(1f, tween(durationMillis = 180, easing = FastOutSlowInEasing))
+                } else {
+                    reveal.animateTo(0f, tween(durationMillis = 150, easing = FastOutSlowInEasing))
+                    listComposed = false
+                }
             }
-            val animatedListHeight by androidx.compose.animation.core.animateDpAsState(
-                targetValue = targetListHeight,
-                animationSpec = tween(durationMillis = 160, easing = FastOutSlowInEasing),
-                label = "eligibleListHeight"
-            )
             val eligibleListState = androidx.compose.foundation.lazy.rememberLazyListState()
 
-            if (sortedEligible.isNotEmpty() && (eligibleExpanded || animatedListHeight > 0.dp)) {
-                val revealFraction = if (maxListHeight > 0.dp) {
-                    (animatedListHeight / maxListHeight).coerceIn(0f, 1f)
-                } else 0f
+            if (sortedEligible.isNotEmpty() && listComposed) {
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(animatedListHeight)
+                        .layout { measurable, constraints ->
+                            val placeable = measurable.measure(
+                                constraints.copy(minHeight = 0, maxHeight = androidx.compose.ui.unit.Constraints.Infinity)
+                            )
+                            val h = (placeable.height * reveal.value).toInt()
+                            layout(placeable.width, h) { placeable.place(0, 0) }
+                        }
                         .clipToBounds()
-                        .graphicsLayer { alpha = revealFraction }
+                        .graphicsLayer { alpha = reveal.value }
                 ) {
                     LazyColumn(
                         state = eligibleListState,
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(maxListHeight)
-                            .padding(top = 6.dp)
+                            .height(maxListHeight + 16.dp)
+                            .padding(top = 16.dp)
                     ) {
                         itemsIndexed(
                             items = sortedEligible,
@@ -525,8 +540,13 @@ fun ActiveBadgeCard(
                                     )
                                     Spacer(modifier = Modifier.width(2.dp))
                                 }
+                                val shownMinutes = if (isHighlighted && !isUnlinked && active != null && active.remainingMinutes > 0) {
+                                    active.remainingMinutes
+                                } else {
+                                    item.requiredMinutes
+                                }
                                 Text(
-                                    text = "${item.requiredMinutes}m",
+                                    text = "${shownMinutes}m",
                                     color = if (isHighlighted && !isUnlinked) Color(0xFFC4A1FF) else MinerColors.TextSecondary,
                                     fontSize = 11.sp,
                                     fontWeight = if (isHighlighted && !isUnlinked) FontWeight.SemiBold else FontWeight.Medium
