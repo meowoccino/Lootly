@@ -490,7 +490,12 @@ func (bw *BadgeWatcher) evaluate(ctx context.Context, add func(context.Context, 
 	emitEligible := func(c badgeCampaign, isLinked bool) {
 		if c.IsInGameDrop && len(c.BadgeNames) > 1 {
 			for _, tierName := range c.BadgeNames {
-				reqMinutes := int(c.WatchTimes[tierName] / time.Minute)
+				// Idle rows show the tier's own length (e.g. 60m); only the active row
+				// shows live remaining time (handled in the app).
+				reqMinutes := int(c.StepMinutes[tierName] / time.Minute)
+				if reqMinutes <= 0 {
+					reqMinutes = int(c.WatchTimes[tierName] / time.Minute)
+				}
 				imgURL := c.BadgeImageURLs[tierName]
 				if imgURL == "" {
 					imgURL = c.BadgeImageURL

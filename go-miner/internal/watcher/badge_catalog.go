@@ -34,6 +34,9 @@ type badgeCampaign struct {
 	Channels                     []string
 	BadgeNames                   []string
 	WatchTimes                   map[string]time.Duration
+	// StepMinutes is each tier's own length (this tier's required minutes minus the
+	// previous tier's), used to label idle rows in multi-tier in-game drops.
+	StepMinutes                  map[string]time.Duration
 }
 
 type flexibleStrings []string
@@ -729,9 +732,28 @@ func allActiveInGameDropCampaigns(inventory []badgeInventoryCampaign, now time.T
 		var (
 			dropNames     []string
 			watchTimes    = make(map[string]time.Duration)
+			stepTimes     = make(map[string]time.Duration)
 			tierImages    = make(map[string]string)
 			imageURL      string
 		)
+		// Per-tier step length = this tier's required minutes minus the previous
+		// (lower) tier's, computed over all free watch tiers including claimed ones.
+		var tierReqs []int
+		for _, d := range camp.Drops {
+			if d.RequiredMinutes > 0 && d.RequiredSubs == 0 {
+				tierReqs = append(tierReqs, d.RequiredMinutes)
+			}
+		}
+		sort.Ints(tierReqs)
+		stepOf := make(map[int]int, len(tierReqs))
+		prevReq := 0
+		for _, r := range tierReqs {
+			if r == prevReq {
+				continue
+			}
+			stepOf[r] = r - prevReq
+			prevReq = r
+		}
 		for _, drop := range camp.Drops {
 			if drop.RequiredMinutes <= 0 || drop.RequiredSubs > 0 {
 				continue
@@ -777,6 +799,9 @@ func allActiveInGameDropCampaigns(inventory []badgeInventoryCampaign, now time.T
 			}
 			dropNames = append(dropNames, name)
 			watchTimes[name] = time.Duration(remaining) * time.Minute
+			if step := stepOf[drop.RequiredMinutes]; step > 0 {
+				stepTimes[name] = time.Duration(step) * time.Minute
+			}
 			if dropImg != "" {
 				tierImages[name] = dropImg
 			}
@@ -838,6 +863,7 @@ func allActiveInGameDropCampaigns(inventory []badgeInventoryCampaign, now time.T
 			Channels:       channels,
 			BadgeNames:     dropNames,
 			WatchTimes:     watchTimes,
+			StepMinutes:    stepTimes,
 		})
 	}
 	return out
