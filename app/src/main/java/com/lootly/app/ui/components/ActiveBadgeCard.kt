@@ -45,6 +45,9 @@ import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.PushPin
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Schedule
+import androidx.compose.material.icons.rounded.Visibility
+import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material.icons.rounded.WorkspacePremium
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -470,12 +473,18 @@ fun ActiveBadgeCard(
                             val isPinned = !pinned.isNullOrBlank() &&
                                 (item.badgeName.equals(pinned, ignoreCase = true) ||
                                     (isHighlighted && item.campaignName.equals(pinned, ignoreCase = true)))
-                            val isUnlinked = !item.isLinked
+                            val isUnlinked = item.isDrop && !item.isLinked
+                            val isExpiringSoon = remember(item.endsAtIso) {
+                                isEndingWithin24Hours(item.endsAtIso)
+                            }
                             val amber = Color(0xFFF5A623)
 
                             val swipeState = rememberSwipeToDismissBoxState(
+                                positionalThreshold = { totalDistance -> totalDistance * 0.45f },
                                 confirmValueChange = { value ->
-                                    if (value == SwipeToDismissBoxValue.EndToStart) {
+                                    if (!isHidden && value == SwipeToDismissBoxValue.EndToStart) {
+                                        toggleHiddenKey(itemKey)
+                                    } else if (isHidden && value == SwipeToDismissBoxValue.StartToEnd) {
                                         toggleHiddenKey(itemKey)
                                     }
                                     false
@@ -484,15 +493,32 @@ fun ActiveBadgeCard(
 
                             SwipeToDismissBox(
                                 state = swipeState,
-                                enableDismissFromStartToEnd = false,
-                                enableDismissFromEndToStart = true,
+                                enableDismissFromStartToEnd = isHidden,
+                                enableDismissFromEndToStart = !isHidden,
                                 backgroundContent = {
+                                    val progress = swipeState.progress.coerceIn(0f, 1f)
+                                    val iconScale = 0.7f + 0.35f * progress
                                     Box(
                                         modifier = Modifier
                                             .fillMaxSize()
                                             .clip(RoundedCornerShape(10.dp))
-                                            .background(Color(0xFF202332))
-                                    )
+                                            .background(Color(0xFF202332).copy(alpha = 0.35f + 0.65f * progress))
+                                            .padding(horizontal = 16.dp),
+                                        contentAlignment = if (isHidden) Alignment.CenterStart else Alignment.CenterEnd
+                                    ) {
+                                        Icon(
+                                            imageVector = if (isHidden) Icons.Rounded.Visibility else Icons.Rounded.VisibilityOff,
+                                            contentDescription = if (isHidden) "Unhide" else "Hide",
+                                            modifier = Modifier
+                                                .size(18.dp)
+                                                .graphicsLayer {
+                                                    scaleX = iconScale
+                                                    scaleY = iconScale
+                                                    alpha = progress
+                                                },
+                                            tint = if (isHidden) Color(0xFFC4A1FF) else Color(0xFFA2A6B8)
+                                        )
+                                    }
                                 }
                             ) {
                             Row(
@@ -572,6 +598,14 @@ fun ActiveBadgeCard(
                                         tint = amber
                                     )
                                     Spacer(modifier = Modifier.width(5.dp))
+                                } else if (isExpiringSoon && !isHidden) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Schedule,
+                                        contentDescription = "Expiring within 24 hours",
+                                        modifier = Modifier.size(14.dp),
+                                        tint = Color(0xFFF87171)
+                                    )
+                                    Spacer(modifier = Modifier.width(5.dp))
                                 }
                                 val shownMinutes = if (isHighlighted && !isUnlinked && active != null && active.remainingMinutes > 0) {
                                     active.remainingMinutes
@@ -610,4 +644,13 @@ fun ActiveBadgeCard(
             }
         }
     }
+}
+
+private fun isEndingWithin24Hours(endsAtIso: String): Boolean {
+    if (endsAtIso.isBlank()) return false
+    return runCatching {
+        val endsMs = java.time.Instant.parse(endsAtIso).toEpochMilli()
+        val diffMs = endsMs - System.currentTimeMillis()
+        diffMs in 1L..(24L * 60L * 60L * 1000L)
+    }.getOrDefault(false)
 }
