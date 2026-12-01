@@ -82,6 +82,14 @@ func (c *Client) sendMinuteWatchedForStreamer(ctx context.Context, httpClient *h
 		}
 	}
 	if payload == nil {
+		if err := c.CheckStreamerOnline(ctx, streamer); err == nil {
+			streamer.Mu.RLock()
+			spadeURL = streamer.Stream.SpadeURL
+			payload = streamer.Stream.Payload
+			streamer.Mu.RUnlock()
+		}
+	}
+	if payload == nil {
 		return fmt.Errorf("no payload for %s", username)
 	}
 
