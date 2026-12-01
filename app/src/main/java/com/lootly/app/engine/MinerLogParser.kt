@@ -67,6 +67,22 @@ class MinerLogParser {
         if (levelStr == "DEBUG" ||
             msg == "Badge catalog watch reward skipped" ||
             msg == "Badge campaign skipped" ||
+            msg == "Starting twitch-miner-go" ||
+            msg == "Starting miner" ||
+            msg == "Streamers resolved" ||
+            msg == "Resolving channel IDs" ||
+            msg == "Created new PubSub connection" ||
+            msg == "Miner fully started" ||
+            msg == "BadgeWatcher started" ||
+            msg == "Logged in successfully" ||
+            msg == "Added" ||
+            msg.startsWith("File watcher") ||
+            msg.startsWith("Health/analytics server") ||
+            msg.startsWith("Analytics server started") ||
+            msg.startsWith("Loading cookies") ||
+            msg.startsWith("All watch streaks settled") ||
+            msg.startsWith("Retrying GQL operation") ||
+            (msg == "GQL operation returned errors" && json.optInt("client_id_attempt", 0) == 1) ||
             msg.contains("Drop is synthetic") ||
             msg.contains("Telemetry disabled") ||
             msg.contains("Config editor skipped") ||
@@ -220,17 +236,17 @@ class MinerLogParser {
         return when (event) {
             is ParsedMinerEvent.BadgeDiscovered -> Triple(
                 "Badge",
-                "Target: ${event.badgeName} on @${event.channelLogin} (${event.campaignName})",
+                "Target: ${event.badgeName} (@${event.channelLogin})",
                 LogLevel.EVENT
             )
             is ParsedMinerEvent.BadgeCampaignEligible -> Triple(
                 "Badge",
-                "Eligible: ${event.badgeName} (${event.campaignName} • ${event.requiredMinutes}m)",
+                "Eligible: ${event.badgeName} (${event.requiredMinutes}m)",
                 LogLevel.INFO
             )
             is ParsedMinerEvent.BadgeEvaluated -> Triple(
                 "Badge",
-                "Scan complete · ${event.eligibleCount} eligible, ${event.activeCount} active",
+                "Queue · ${event.eligibleCount} eligible",
                 LogLevel.INFO
             )
             is ParsedMinerEvent.DropProgress -> Triple(
@@ -244,17 +260,17 @@ class MinerLogParser {
             )
             is ParsedMinerEvent.DropClaimed -> Triple(
                 "Claim",
-                "Claimed badge/drop: ${event.rewardName}",
+                "Claimed: ${event.rewardName}",
                 LogLevel.EVENT
             )
             is ParsedMinerEvent.WatchPaused -> Triple(
                 "Pause",
-                "Paused (${event.reason})",
+                "Mining paused (${event.reason})",
                 LogLevel.WARN
             )
             is ParsedMinerEvent.WatchResumed -> Triple(
                 "Resume",
-                "Watch heartbeats resumed",
+                "Mining resumed",
                 LogLevel.EVENT
             )
             is ParsedMinerEvent.WatchingChannel -> Triple(

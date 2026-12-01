@@ -150,11 +150,16 @@ fun ActiveBadgeCard(
         }
         base.sortedWith(
             compareBy<EligibleBadgeItem> {
-                "${it.campaignName}::${it.badgeName}" in hiddenKeys
+                val k = "${it.campaignName}::${it.badgeName}"
+                val isAct = c != null && (it.badgeName.equals(c.badgeName, ignoreCase = true) ||
+                    it.campaignName.equals(c.campaignName, ignoreCase = true))
+                !isAct && k in hiddenKeys
             }.thenByDescending {
                 !pinned.isNullOrBlank() &&
                     (it.badgeName.equals(pinned, ignoreCase = true) ||
                         it.campaignName.equals(pinned, ignoreCase = true))
+            }.thenByDescending {
+                c != null && it.badgeName.equals(c.badgeName, ignoreCase = true)
             }.thenByDescending { it.isLinked }
                 .thenBy { it.isDrop }
                 .thenBy { it.endsAtIso.ifBlank { "9999-12-31T23:59:59Z" } }
