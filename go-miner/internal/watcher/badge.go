@@ -52,6 +52,7 @@ type badgeTracked struct {
 	added               bool
 	lastProgressMinutes int
 	stalledTicks        int
+	trackedAt           time.Time
 }
 
 type badgeCandidate struct {
@@ -289,8 +290,8 @@ func (bw *BadgeWatcher) syncTrackedProgress(ctx context.Context, remove func(str
 			continue
 		}
 
-		// 2-minute stall watchdog: if watched_minutes hasn't increased for 2
-		// consecutive 60s ticks, skip this streamer for 30 minutes and switch.
+		// Stall watchdog: give newly picked streams a 2-minute warmup grace period
+		// before counting stalled ticks, then switch after 3 consecutive stalled ticks.
 		bw.mu.Lock()
 		cur, stillTracked := bw.tracked[id]
 		stalled := false
@@ -298,10 +299,10 @@ func (bw *BadgeWatcher) syncTrackedProgress(ctx context.Context, remove func(str
 			if prog.WatchedMinutes > cur.lastProgressMinutes {
 				cur.lastProgressMinutes = prog.WatchedMinutes
 				cur.stalledTicks = 0
-			} else {
+			} else if cur.trackedAt.IsZero() || now.Sub(cur.trackedAt) >= 2*time.Minute {
 				cur.stalledTicks++
 			}
-			if cur.stalledTicks >= 2 {
+			if cur.stalledTicks >= 3 {
 				stalled = true
 				bw.stalledSkipUntil[strings.ToLower(cur.username)] = now.Add(30 * time.Minute)
 				saveStalledSkipMap(bw.stalledSkipUntil)
@@ -624,7 +625,7 @@ func (bw *BadgeWatcher) evaluate(ctx context.Context, add func(context.Context, 
 				initMin = prog.WatchedMinutes
 			}
 			bw.mu.Lock()
-			bw.tracked[id] = badgeTracked{username: candidate.stream.Username, added: false, lastProgressMinutes: initMin}
+			bw.tracked[id] = badgeTracked{username: candidate.stream.Username, added: false, lastProgressMinutes: initMin, trackedAt: time.Now()}
 			bw.mu.Unlock()
 			reserved[strings.ToLower(candidate.stream.Username)] = true
 			used++
@@ -644,7 +645,7 @@ func (bw *BadgeWatcher) evaluate(ctx context.Context, add func(context.Context, 
 			initMin = prog.WatchedMinutes
 		}
 		bw.mu.Lock()
-		bw.tracked[id] = badgeTracked{username: candidate.stream.Username, added: true, lastProgressMinutes: initMin}
+		bw.tracked[id] = badgeTracked{username: candidate.stream.Username, added: true, lastProgressMinutes: initMin, trackedAt: time.Now()}
 		bw.mu.Unlock()
 		reserved[strings.ToLower(candidate.stream.Username)] = true
 		used++
