@@ -62,7 +62,7 @@ class MinerConfigGenerator(
         appendLine("enabled: true")
         appendLine()
         appendLine("features:")
-        appendLine("  claim_drops_startup: true")
+        appendLine("  claim_drops_startup: false")
         appendLine("  enable_analytics: true")
         appendLine()
         appendLine("# Single-stream focus ensures Twitch credits watch-time badge drops reliably.")
