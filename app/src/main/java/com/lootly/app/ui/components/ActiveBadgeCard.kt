@@ -113,13 +113,17 @@ fun ActiveBadgeCard(
     val uiPrefs = remember(context) {
         context.getSharedPreferences("lootly_ui_prefs", android.content.Context.MODE_PRIVATE)
     }
-    var hiddenKeys by remember {
+    val hiddenKeysState = remember {
         mutableStateOf(uiPrefs.getStringSet("hidden_drop_keys", emptySet())?.toSet() ?: emptySet())
     }
-    val toggleHiddenKey: (String) -> Unit = { key ->
-        val updated = if (key in hiddenKeys) hiddenKeys - key else hiddenKeys + key
-        hiddenKeys = updated
-        uiPrefs.edit().putStringSet("hidden_drop_keys", updated).apply()
+    val hiddenKeys = hiddenKeysState.value
+    val toggleHiddenKey: (String) -> Unit = remember(uiPrefs) {
+        { key ->
+            val current = hiddenKeysState.value
+            val updated = if (key in current) current - key else current + key
+            hiddenKeysState.value = updated
+            uiPrefs.edit().putStringSet("hidden_drop_keys", updated).apply()
+        }
     }
     val linkAccountLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.StartActivityForResult()
