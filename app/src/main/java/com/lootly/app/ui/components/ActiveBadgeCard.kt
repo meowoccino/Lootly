@@ -155,9 +155,7 @@ fun ActiveBadgeCard(
         base.sortedWith(
             compareBy<EligibleBadgeItem> {
                 val k = "${it.campaignName}::${it.badgeName}"
-                val isAct = c != null && (it.badgeName.equals(c.badgeName, ignoreCase = true) ||
-                    it.campaignName.equals(c.campaignName, ignoreCase = true))
-                !isAct && k in hiddenKeys
+                k in hiddenKeys
             }.thenByDescending {
                 !pinned.isNullOrBlank() &&
                     (it.badgeName.equals(pinned, ignoreCase = true) ||
@@ -492,11 +490,24 @@ fun ActiveBadgeCard(
 
                             val currentIsHidden by androidx.compose.runtime.rememberUpdatedState(isHidden)
                             val currentItemKey by androidx.compose.runtime.rememberUpdatedState(itemKey)
+                            val currentIsHighlighted by androidx.compose.runtime.rememberUpdatedState(isHighlighted)
+                            val currentSortedEligible by androidx.compose.runtime.rememberUpdatedState(sortedEligible)
                             val swipeState = rememberSwipeToDismissBoxState(
                                 positionalThreshold = { totalDistance -> totalDistance * 0.45f },
                                 confirmValueChange = { value ->
                                     if (!currentIsHidden && value == SwipeToDismissBoxValue.EndToStart) {
                                         toggleHiddenKey(currentItemKey)
+                                        if (currentIsHighlighted) {
+                                            val nextTarget = currentSortedEligible.firstOrNull { candidate ->
+                                                val ck = "${candidate.campaignName}::${candidate.badgeName}"
+                                                ck != currentItemKey &&
+                                                    ck !in hiddenKeysState.value &&
+                                                    (!candidate.isDrop || candidate.isLinked)
+                                            }
+                                            if (nextTarget != null) {
+                                                onPinBadge(nextTarget.badgeName)
+                                            }
+                                        }
                                     } else if (currentIsHidden && value == SwipeToDismissBoxValue.StartToEnd) {
                                         toggleHiddenKey(currentItemKey)
                                     }

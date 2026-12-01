@@ -118,7 +118,6 @@ class MinerNotificationManager(private val context: Context) {
             .addAction(0, "Stop", stopPending)
 
         if (active != null && snapshot.runState == MinerRunState.MINING_ACTIVE) {
-            builder.setSubText(active.progressSummary)
             builder.setProgress(100, active.computedPercent, false)
         } else if (snapshot.runState == MinerRunState.STARTING) {
             builder.setProgress(0, 0, true)
