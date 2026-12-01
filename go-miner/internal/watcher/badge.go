@@ -265,29 +265,30 @@ func (bw *BadgeWatcher) syncTrackedProgress(ctx context.Context, remove func(str
 			continue
 		}
 		prog := campaignDropProgress(camp, inventory.Campaigns)
-		if prog == nil || prog.RequiredMinutes <= 0 {
-			continue
-		}
-		streamer.Mu.Lock()
-		streamer.ActiveBadgeDrop = prog
-		streamer.Mu.Unlock()
-		bw.log.Info("Drop progress",
-			"reward", prog.Reward,
-			"streamer", streamer.Username,
-			"progress", fmt.Sprintf("%d%% [%d/%d]", prog.ProgressPercent, prog.WatchedMinutes, prog.RequiredMinutes),
-		)
-		if prog.IsClaimable || prog.ProgressPercent >= 100 {
-			if prog.DropInstanceID != "" {
-				if claimGQL, ok := bw.gql.(dropClaimGQL); ok {
-					if _, err := claimGQL.ClaimDropRewards(ctx, prog.DropInstanceID); err != nil {
-						bw.log.Warn("Failed to auto-claim completed drop", "drop", prog.Reward, "error", err)
-					} else {
-						bw.log.Info("Claiming drop from inventory", "drop", prog.Reward, "category", prog.Game)
+		watchedMinutes := 0
+		if prog != nil && prog.RequiredMinutes > 0 {
+			watchedMinutes = prog.WatchedMinutes
+			streamer.Mu.Lock()
+			streamer.ActiveBadgeDrop = prog
+			streamer.Mu.Unlock()
+			bw.log.Info("Drop progress",
+				"reward", prog.Reward,
+				"streamer", streamer.Username,
+				"progress", fmt.Sprintf("%d%% [%d/%d]", prog.ProgressPercent, prog.WatchedMinutes, prog.RequiredMinutes),
+			)
+			if prog.IsClaimable || prog.ProgressPercent >= 100 {
+				if prog.DropInstanceID != "" {
+					if claimGQL, ok := bw.gql.(dropClaimGQL); ok {
+						if _, err := claimGQL.ClaimDropRewards(ctx, prog.DropInstanceID); err != nil {
+							bw.log.Warn("Failed to auto-claim completed drop", "drop", prog.Reward, "error", err)
+						} else {
+							bw.log.Info("Claiming drop from inventory", "drop", prog.Reward, "category", prog.Game)
+						}
 					}
 				}
+				shouldRefresh = true
+				continue
 			}
-			shouldRefresh = true
-			continue
 		}
 
 		// Stall watchdog: give newly picked streams a 2-minute warmup grace period
@@ -296,8 +297,8 @@ func (bw *BadgeWatcher) syncTrackedProgress(ctx context.Context, remove func(str
 		cur, stillTracked := bw.tracked[id]
 		stalled := false
 		if stillTracked {
-			if prog.WatchedMinutes > cur.lastProgressMinutes {
-				cur.lastProgressMinutes = prog.WatchedMinutes
+			if watchedMinutes > cur.lastProgressMinutes {
+				cur.lastProgressMinutes = watchedMinutes
 				cur.stalledTicks = 0
 			} else if cur.trackedAt.IsZero() || now.Sub(cur.trackedAt) >= 2*time.Minute {
 				cur.stalledTicks++
@@ -466,16 +467,43 @@ func (bw *BadgeWatcher) evaluate(ctx context.Context, add func(context.Context, 
 
 	// Retire completed campaigns, stale channels, or lower-priority targets
 	// (e.g. after pinning a different item or returning to Auto) before filling free slots.
+	campaignLookupCache := make(map[string]badgeCampaignLookup)
 	topEligibleID := ""
 	if len(eligibleOrdered) > 0 {
 		topEligibleID = eligibleOrdered[0].ID
+	}
+	// Before retiring a currently tracked valid streamer for a higher-priority
+	// campaign, verify that topEligibleID actually has a live eligible stream so
+	// we don't remove and immediately re-add the current streamer.
+	topEligibleHasCandidate := false
+	if topEligibleID != "" && bw.cfg.StreamerLimit == 1 {
+		bw.mu.Lock()
+		needsRetargetCheck := false
+		for id := range bw.tracked {
+			if id != topEligibleID {
+				needsRetargetCheck = true
+				break
+			}
+		}
+		retargetReserved := make(map[string]bool, len(bw.stalledSkipUntil))
+		for login, until := range bw.stalledSkipUntil {
+			if now.Before(until) {
+				retargetReserved[login] = true
+			}
+		}
+		bw.mu.Unlock()
+		if needsRetargetCheck {
+			if cand, err := bw.findCampaignCandidate(ctx, eligibleOrdered[0], retargetReserved, campaignLookupCache); err == nil && cand != nil {
+				topEligibleHasCandidate = true
+			}
+		}
 	}
 	bw.mu.Lock()
 	bw.lastEligible = eligible
 	for id, tr := range bw.tracked {
 		campaign, eligibleNow := eligible[id]
 		streamer := findStreamer(get(), tr.username)
-		shouldRetarget := topEligibleID != "" && id != topEligibleID && bw.cfg.StreamerLimit == 1
+		shouldRetarget := topEligibleID != "" && id != topEligibleID && bw.cfg.StreamerLimit == 1 && topEligibleHasCandidate
 		valid := eligibleNow && !shouldRetarget && streamer != nil && badgeStreamerValid(streamer, campaign)
 		if valid {
 			prog := campaignDropProgress(campaign, allInventoryCampaigns)
@@ -584,7 +612,6 @@ func (bw *BadgeWatcher) evaluate(ctx context.Context, add func(context.Context, 
 		emitEligible(c, false)
 	}
 	bw.log.Info("🏅 Badge campaigns evaluated", "catalog", len(campaigns), "eligible", len(eligibleOrdered), "active", used, "owned_badges", len(owned), "completed_campaigns", len(completed))
-	campaignLookupCache := make(map[string]badgeCampaignLookup)
 	for _, c := range eligibleOrdered {
 		id := c.ID
 		if used >= limit || ctx.Err() != nil {
@@ -703,6 +730,15 @@ func (bw *BadgeWatcher) findCampaignCandidate(ctx context.Context, campaign badg
 			allowed[strings.ToLower(strings.TrimSpace(name))] = true
 		}
 		candidate := bw.pickCandidate(streams, reserved, allowed, false)
+		if candidate == nil && len(streams) > 0 {
+			// If live allow-listed streams exist but are all filtered solely by
+			// stalledSkipUntil (not bw.tracked), fall back to watching one rather
+			// than idling for 30m.
+			withoutStalledSkip := bw.reservedWithoutStalledSkip(reserved)
+			if len(withoutStalledSkip) < len(reserved) {
+				candidate = bw.pickCandidate(streams, withoutStalledSkip, allowed, false)
+			}
+		}
 		if candidate == nil {
 			return nil, nil
 		}
@@ -856,6 +892,26 @@ func (bw *BadgeWatcher) pickCandidate(streams []gql.TopStream, reserved, allowed
 		}
 	}
 	return nil
+}
+
+func (bw *BadgeWatcher) reservedWithoutStalledSkip(reserved map[string]bool) map[string]bool {
+	bw.mu.Lock()
+	defer bw.mu.Unlock()
+	tracked := make(map[string]bool, len(bw.tracked))
+	for _, tr := range bw.tracked {
+		tracked[strings.ToLower(tr.username)] = true
+	}
+	filtered := make(map[string]bool, len(reserved))
+	for login, isReserved := range reserved {
+		if !isReserved {
+			continue
+		}
+		if _, isStalled := bw.stalledSkipUntil[login]; isStalled && !tracked[login] {
+			continue
+		}
+		filtered[login] = true
+	}
+	return filtered
 }
 
 func (bw *BadgeWatcher) loadCampaigns(ctx context.Context) ([]badgeCampaign, error) {

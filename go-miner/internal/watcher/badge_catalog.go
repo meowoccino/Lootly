@@ -169,7 +169,9 @@ func isBadgeReward(reward, game, badge string) bool {
 	return false
 }
 
-func slugify(s string) string { return strings.Join(words(s), "-") }
+var slugApostropheReplacer = strings.NewReplacer("'", "", "\u2019", "")
+
+func slugify(s string) string { return strings.Join(words(slugApostropheReplacer.Replace(s)), "-") }
 
 func canonicalGameSlug(source, game string) string {
 	// twitchdrops.app currently exposes canonical game pages as /game/<slug>.
@@ -565,6 +567,7 @@ type badgeInventoryCampaign struct {
 	ImageURL       string    `json:"imageURL"`
 	AccountLinkURL string    `json:"accountLinkURL"`
 	Game           struct {
+		ID          string `json:"id"`
 		Slug        string `json:"slug"`
 		Name        string `json:"name"`
 		DisplayName string `json:"displayName"`
@@ -651,6 +654,12 @@ func mergeInventoryAndDashboardCampaigns(inventory, dashboard []badgeInventoryCa
 			}
 			if existing.Allow == nil && c.Allow != nil {
 				existing.Allow = c.Allow
+			}
+			if existing.Game.ID == "" && c.Game.ID != "" {
+				existing.Game.ID = c.Game.ID
+			}
+			if existing.Game.Slug == "" && c.Game.Slug != "" {
+				existing.Game.Slug = c.Game.Slug
 			}
 			if len(existing.Drops) == 0 && len(c.Drops) > 0 {
 				existing.Drops = c.Drops
@@ -830,16 +839,19 @@ func allActiveInGameDropCampaigns(inventory []badgeInventoryCampaign, now time.T
 			gameName = camp.Game.Name
 		}
 		gameSlug := camp.Game.Slug
+		if gameSlug == "" && camp.Game.ID != "" {
+			gameSlug = model.LookupGameSlug(camp.Game.ID)
+		}
 		if gameSlug == "" {
 			gameSlug = slugify(gameName)
 		}
 
 		var channels []string
-		if camp.Allow != nil {
+		if camp.Allow != nil && camp.Allow.IsEnabled {
 			for _, ch := range camp.Allow.Channels {
-				login := strings.TrimSpace(ch.Name)
+				login := strings.TrimSpace(ch.Login)
 				if login == "" {
-					login = strings.TrimSpace(ch.Login)
+					login = strings.TrimSpace(ch.Name)
 				}
 				if login != "" {
 					channels = appendUnique(channels, login)
