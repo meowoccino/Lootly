@@ -64,30 +64,31 @@ class MinerLogParser {
             )
         }
 
+        val cleanMsg = stripLeadingEmojis(msg)
         if (levelStr == "DEBUG" ||
-            msg == "Badge catalog watch reward skipped" ||
-            msg == "Badge campaign skipped" ||
-            msg == "Starting twitch-miner-go" ||
-            msg == "Starting miner" ||
-            msg == "Streamers resolved" ||
-            msg == "Resolving channel IDs" ||
-            msg == "Created new PubSub connection" ||
-            msg == "Miner fully started" ||
-            msg == "BadgeWatcher started" ||
-            msg == "Logged in successfully" ||
-            msg == "Added" ||
-            msg.startsWith("File watcher") ||
-            msg.startsWith("Health/analytics server") ||
-            msg.startsWith("Analytics server started") ||
-            msg.startsWith("Loading cookies") ||
-            msg.startsWith("All watch streaks settled") ||
-            msg.startsWith("Retrying GQL operation") ||
-            (msg == "GQL operation returned errors" && json.optInt("client_id_attempt", 0) == 1) ||
-            msg.contains("Drop is synthetic") ||
-            msg.contains("Telemetry disabled") ||
-            msg.contains("Config editor skipped") ||
-            msg.contains("Using built-in default Twitch client identifiers") ||
-            (msg.contains("Drop in progress") && json.optString("status").equals("CLAIMED", ignoreCase = true))
+            cleanMsg == "Badge catalog watch reward skipped" ||
+            cleanMsg == "Badge campaign skipped" ||
+            cleanMsg == "Starting twitch-miner-go" ||
+            cleanMsg == "Starting miner" ||
+            cleanMsg == "Streamers resolved" ||
+            cleanMsg == "Resolving channel IDs" ||
+            cleanMsg == "Created new PubSub connection" ||
+            cleanMsg == "Miner fully started" ||
+            cleanMsg == "BadgeWatcher started" ||
+            cleanMsg == "Logged in successfully" ||
+            cleanMsg == "Added" ||
+            cleanMsg.startsWith("File watcher") ||
+            cleanMsg.startsWith("Health/analytics server") ||
+            cleanMsg.startsWith("Analytics server started") ||
+            cleanMsg.startsWith("Loading cookies") ||
+            cleanMsg.startsWith("All watch streaks settled") ||
+            cleanMsg.startsWith("Retrying GQL operation") ||
+            (cleanMsg == "GQL operation returned errors" && json.optInt("client_id_attempt", 0) == 1) ||
+            cleanMsg.contains("Drop is synthetic") ||
+            cleanMsg.contains("Telemetry disabled") ||
+            cleanMsg.contains("Config editor skipped") ||
+            cleanMsg.contains("Using built-in default Twitch client identifiers") ||
+            (cleanMsg.contains("Drop in progress") && json.optString("status").equals("CLAIMED", ignoreCase = true))
         ) {
             return ParsedLogResult(null, ParsedMinerEvent.None)
         }
@@ -236,7 +237,7 @@ class MinerLogParser {
         return when (event) {
             is ParsedMinerEvent.BadgeDiscovered -> Triple(
                 "Badge",
-                "Target: ${event.badgeName} (@${event.channelLogin})",
+                "Target: @${event.channelLogin} · ${event.badgeName}",
                 LogLevel.EVENT
             )
             is ParsedMinerEvent.BadgeCampaignEligible -> Triple(
@@ -289,15 +290,50 @@ class MinerLogParser {
                 LogLevel.ERROR
             )
             else -> {
-                val extra = buildExtraSummary(json)
-                val cat = when {
-                    msg.contains("Integrity", ignoreCase = true) -> "Integrity"
-                    msg.contains("Badge", ignoreCase = true) -> "Badge"
-                    msg.contains("Drop", ignoreCase = true) -> "Drop"
-                    else -> "Miner"
+                val clean = stripLeadingEmojis(msg)
+                when {
+                    clean == "Badge catalog refresh requested" -> Triple(
+                        "Queue",
+                        "Refreshing queue",
+                        LogLevel.INFO
+                    )
+                    clean == "In-game drops scanned" -> Triple(
+                        "Drop",
+                        "Drops scanned · ${json.optInt("linked", 0)} linked",
+                        LogLevel.INFO
+                    )
+                    clean == "Claiming pending drop/badge from inventory" -> Triple(
+                        "Claim",
+                        "Claiming: ${json.optString("drop").ifBlank { "reward" }}",
+                        LogLevel.INFO
+                    )
+                    clean == "Successfully authenticated from cookies" -> Triple(
+                        "Auth",
+                        "Signed in (@${json.optString("username")})",
+                        LogLevel.INFO
+                    )
+                    clean == "Connected to Twitch IRC" -> Triple(
+                        "Miner",
+                        "Connected to Twitch",
+                        LogLevel.INFO
+                    )
+                    clean == "Claiming pending drops from inventory on startup" -> Triple(
+                        "Drop",
+                        "Checking pending claims",
+                        LogLevel.INFO
+                    )
+                    else -> {
+                        val extra = buildExtraSummary(json)
+                        val cat = when {
+                            clean.contains("Integrity", ignoreCase = true) -> "Integrity"
+                            clean.contains("Badge", ignoreCase = true) -> "Badge"
+                            clean.contains("Drop", ignoreCase = true) -> "Drop"
+                            else -> "Miner"
+                        }
+                        val text = if (extra.isEmpty()) clean else "$clean ($extra)"
+                        Triple(cat, text, defaultLevel)
+                    }
                 }
-                val text = if (extra.isEmpty()) msg else "$msg ($extra)"
-                Triple(cat, text, defaultLevel)
             }
         }
     }

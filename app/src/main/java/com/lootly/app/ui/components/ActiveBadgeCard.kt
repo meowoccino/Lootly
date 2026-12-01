@@ -273,10 +273,11 @@ fun ActiveBadgeCard(
 
                 Column(modifier = Modifier.weight(1f)) {
                     val title = active?.badgeName ?: when {
-                        snapshot.runState.isPaused -> "Paused"
-                        snapshot.runState == MinerRunState.STANDBY_NO_BADGES -> "All Caught Up"
-                        snapshot.runState == MinerRunState.STOPPED -> "Miner Stopped"
-                        else -> "Scanning…"
+                        snapshot.runState == MinerRunState.PAUSED_TWITCH_OPEN -> "Paused · Twitch"
+                        snapshot.runState.isPaused -> "Paused · Manual"
+                        snapshot.runState == MinerRunState.STANDBY_NO_BADGES -> "Standby · Hourly"
+                        snapshot.runState == MinerRunState.STOPPED -> "Stopped · Off"
+                        else -> "Scanning · Queue"
                     }
                     Text(
                         text = title,
@@ -297,10 +298,11 @@ fun ActiveBadgeCard(
                         }.ifBlank { active.campaignName }
                     } else {
                         when {
-                            snapshot.runState.isPaused -> "Tap Resume to continue"
-                            snapshot.runState == MinerRunState.STANDBY_NO_BADGES -> "Standby · checks hourly"
-                            snapshot.runState == MinerRunState.STOPPED -> "Toggle switch above to start"
-                            else -> "Checking badges & drops"
+                            snapshot.runState == MinerRunState.PAUSED_TWITCH_OPEN -> "Resumes when closed"
+                            snapshot.runState.isPaused -> "Tap play to resume"
+                            snapshot.runState == MinerRunState.STANDBY_NO_BADGES -> "No eligible items"
+                            snapshot.runState == MinerRunState.STOPPED -> "Switch on above"
+                            else -> "Badges & drops"
                         }
                     }
                     Text(
@@ -478,7 +480,7 @@ fun ActiveBadgeCard(
                             val isPinned = !pinned.isNullOrBlank() &&
                                 (item.badgeName.equals(pinned, ignoreCase = true) ||
                                     (isHighlighted && item.campaignName.equals(pinned, ignoreCase = true)))
-                            val isUnlinked = item.isDrop && !item.isLinked
+                            val isUnlinked = item.isDrop && !item.isLinked && !isHighlighted
                             val isExpiringSoon = remember(item.endsAtIso) {
                                 isEndingWithin24Hours(item.endsAtIso)
                             }

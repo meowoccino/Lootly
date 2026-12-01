@@ -73,32 +73,31 @@ class MinerNotificationManager(private val context: Context) {
         )
 
         val active = snapshot.activeCampaign
-        val title = snapshot.runState.label
-        val text = when {
+        val (title, text) = when {
             snapshot.runState == MinerRunState.PAUSED_TWITCH_OPEN ->
-                active?.let { "Waiting for Twitch app to close • ${it.badgeName}" }
-                    ?: "Watch heartbeats paused while Twitch app is open"
+                "Paused · Twitch" to "Resumes automatically"
             snapshot.runState == MinerRunState.PAUSED_MANUAL ->
-                active?.let { "${it.badgeName} • @${it.channelLogin}" }
-                    ?: "Tap Resume to continue automatic badge mining"
-            active != null -> buildString {
-                append(active.badgeName)
-                if (active.channelLogin.isNotBlank()) {
-                    append(" • @").append(active.channelLogin)
-                }
-                append(" • ").append(active.progressWithEtaSummary)
+                "Paused · Manual" to (
+                    active?.let { "${it.badgeName} · ${it.computedPercent}%" }
+                        ?: "Tap Resume to continue"
+                )
+            active != null && snapshot.runState == MinerRunState.MINING_ACTIVE -> {
+                val rem = active.remainingMinutes
+                val body = buildString {
+                    if (active.channelLogin.isNotBlank()) append("@").append(active.channelLogin)
+                    if (rem > 0) {
+                        if (isNotEmpty()) append(" · ")
+                        append("${rem}m left")
+                    }
+                }.ifBlank { active.progressWithEtaSummary }
+                "${active.badgeName} · ${active.computedPercent}%" to body
             }
             snapshot.runState == MinerRunState.STANDBY_NO_BADGES ->
-                "All current badges earned • low-power standby"
-            snapshot.runState == MinerRunState.SCANNING_BADGES ->
-                if (snapshot.eligibleCampaignCount > 0) {
-                    "Finding live stream • ${snapshot.eligibleCampaignCount} eligible"
-                } else {
-                    "Checking for live watch-time badge streams…"
-                }
-            snapshot.runState == MinerRunState.STARTING ->
-                "Connecting Go miner & WebView integrity bridge…"
-            else -> "Ready for automatic watch-time badge mining"
+                "Standby · Hourly" to "No eligible items"
+            snapshot.runState == MinerRunState.SCANNING_BADGES || snapshot.runState == MinerRunState.STARTING ->
+                "Scanning · Queue" to "Badges & drops"
+            else ->
+                "Stopped · Off" to "Tap Resume to start"
         }
 
         val builder = NotificationCompat.Builder(context, CHANNEL_ID_STATUS)
@@ -143,10 +142,10 @@ class MinerNotificationManager(private val context: Context) {
                 openIntent,
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
             )
-            val contentText = if (category.isNotBlank()) "$badgeName ($category)" else badgeName
+            val contentText = if (category.isNotBlank()) "$badgeName · $category" else badgeName
             val notification = NotificationCompat.Builder(context, CHANNEL_ID_CLAIMS)
                 .setSmallIcon(R.drawable.ic_stat_miner)
-                .setContentTitle("Watch-Time Badge Claimed")
+                .setContentTitle("Claimed · Drop")
                 .setContentText(contentText)
                 .setContentIntent(openPending)
                 .setAutoCancel(true)
