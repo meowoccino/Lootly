@@ -486,13 +486,15 @@ fun ActiveBadgeCard(
                             }
                             val amber = Color(0xFFF5A623)
 
+                            val currentIsHidden by androidx.compose.runtime.rememberUpdatedState(isHidden)
+                            val currentItemKey by androidx.compose.runtime.rememberUpdatedState(itemKey)
                             val swipeState = rememberSwipeToDismissBoxState(
                                 positionalThreshold = { totalDistance -> totalDistance * 0.45f },
                                 confirmValueChange = { value ->
-                                    if (!isHidden && value == SwipeToDismissBoxValue.EndToStart) {
-                                        toggleHiddenKey(itemKey)
-                                    } else if (isHidden && value == SwipeToDismissBoxValue.StartToEnd) {
-                                        toggleHiddenKey(itemKey)
+                                    if (!currentIsHidden && value == SwipeToDismissBoxValue.EndToStart) {
+                                        toggleHiddenKey(currentItemKey)
+                                    } else if (currentIsHidden && value == SwipeToDismissBoxValue.StartToEnd) {
+                                        toggleHiddenKey(currentItemKey)
                                     }
                                     false
                                 }
@@ -503,36 +505,46 @@ fun ActiveBadgeCard(
                                 enableDismissFromStartToEnd = isHidden,
                                 enableDismissFromEndToStart = !isHidden,
                                 backgroundContent = {
-                                    val progress = swipeState.progress.coerceIn(0f, 1f)
+                                    val isSwiping = swipeState.dismissDirection != SwipeToDismissBoxValue.Settled
+                                    val progress = if (isSwiping) swipeState.progress.coerceIn(0f, 1f) else 0f
                                     val iconScale = 0.7f + 0.35f * progress
                                     Box(
                                         modifier = Modifier
                                             .fillMaxSize()
                                             .clip(RoundedCornerShape(10.dp))
-                                            .background(Color(0xFF202332).copy(alpha = 0.35f + 0.65f * progress))
+                                            .background(
+                                                if (isSwiping) Color(0xFF202332).copy(alpha = 0.35f + 0.65f * progress)
+                                                else Color.Transparent
+                                            )
                                             .padding(horizontal = 16.dp),
                                         contentAlignment = if (isHidden) Alignment.CenterStart else Alignment.CenterEnd
                                     ) {
-                                        Icon(
-                                            imageVector = if (isHidden) Icons.Rounded.Visibility else Icons.Rounded.VisibilityOff,
-                                            contentDescription = if (isHidden) "Unhide" else "Hide",
-                                            modifier = Modifier
-                                                .size(18.dp)
-                                                .graphicsLayer {
-                                                    scaleX = iconScale
-                                                    scaleY = iconScale
-                                                    alpha = progress
-                                                },
-                                            tint = if (isHidden) Color(0xFFC4A1FF) else Color(0xFFA2A6B8)
-                                        )
+                                        if (isSwiping) {
+                                            Icon(
+                                                imageVector = if (isHidden) Icons.Rounded.Visibility else Icons.Rounded.VisibilityOff,
+                                                contentDescription = if (isHidden) "Unhide" else "Hide",
+                                                modifier = Modifier
+                                                    .size(18.dp)
+                                                    .graphicsLayer {
+                                                        scaleX = iconScale
+                                                        scaleY = iconScale
+                                                        alpha = progress
+                                                    },
+                                                tint = if (isHidden) Color(0xFFC4A1FF) else Color(0xFFA2A6B8)
+                                            )
+                                        }
                                     }
                                 }
                             ) {
-                            Row(
+                            Box(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .clip(RoundedCornerShape(10.dp))
                                     .background(MinerColors.Panel)
+                            ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
                                     .alpha(if (isHidden) 0.35f else if (isUnlinked) 0.72f else 1f)
                                     .clickable {
                                         if (isUnlinked) {
@@ -625,6 +637,7 @@ fun ActiveBadgeCard(
                                     fontSize = 11.sp,
                                     fontWeight = if (isHighlighted && !isUnlinked) FontWeight.SemiBold else FontWeight.Medium
                                 )
+                            }
                             }
                             }
 

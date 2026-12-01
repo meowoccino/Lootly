@@ -355,20 +355,6 @@ func (bw *BadgeWatcher) evaluate(ctx context.Context, add func(context.Context, 
 		bw.log.Warn("Failed to parse badge reward progress", "error", err)
 		return
 	}
-	if claimGQL, ok := bw.gql.(dropClaimGQL); ok {
-		for _, camp := range inventory.Campaigns {
-			for _, d := range camp.Drops {
-				if d.Self != nil && !d.Self.Claimed && d.Self.Instance != "" {
-					bw.log.Info("Claiming pending drop/badge from inventory", "drop", d.Name, "campaign", camp.Name)
-					if _, err := claimGQL.ClaimDropRewards(ctx, d.Self.Instance); err != nil {
-						bw.log.Warn("Failed to claim pending drop/badge", "drop", d.Name, "error", err)
-					} else {
-						d.Self.Claimed = true
-					}
-				}
-			}
-		}
-	}
 	bw.mu.Lock()
 	badgesOn := bw.badgesEnabled
 	dropsOn := bw.dropsEnabled
