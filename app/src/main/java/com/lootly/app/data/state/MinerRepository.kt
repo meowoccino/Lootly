@@ -166,8 +166,9 @@ class MinerRepository(
     @Synchronized
     fun recordBadgeEvaluation(eligibleCount: Int, activeCount: Int, ownedCount: Int) {
         val list = if (eligibleCount == 0) {
+            val unlinkedOnly = pendingEligibleBadges.filter { !it.isLinked }
             pendingEligibleBadges.clear()
-            emptyList()
+            unlinkedOnly
         } else {
             val copy = pendingEligibleBadges.toList()
             pendingEligibleBadges.clear()

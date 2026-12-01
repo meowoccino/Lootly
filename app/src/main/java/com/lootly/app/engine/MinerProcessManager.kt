@@ -114,8 +114,6 @@ class MinerProcessManager(
         }
 
         runCatching {
-            val dnsDisplay = dnsServers.ifEmpty { listOf("1.1.1.1") }.joinToString(", ")
-            onAppLog(LogLevel.INFO, "Engine", "Launching Go miner for @${session.login} (loopback :$port, DNS: $dnsDisplay)")
             val proc = pb.start()
             process = proc
             sigStopped.set(false)

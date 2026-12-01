@@ -73,7 +73,9 @@ class WebViewIntegrityBridge(
 
         @JavascriptInterface
         fun onIntegrityError(message: String?) {
-            onLog(LogLevel.WARN, "Integrity", "WebView integrity handshake error: ${message ?: "unknown"}")
+            val msg = message?.trim().orEmpty()
+            if (msg.contains("Failed to fetch", ignoreCase = true)) return
+            onLog(LogLevel.WARN, "Integrity", "Integrity handshake error: ${msg.ifBlank { "unknown" }}")
         }
     }
 

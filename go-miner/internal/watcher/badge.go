@@ -278,9 +278,10 @@ func (bw *BadgeWatcher) syncTrackedProgress(ctx context.Context, remove func(str
 		if prog.IsClaimable || prog.ProgressPercent >= 100 {
 			if prog.DropInstanceID != "" {
 				if claimGQL, ok := bw.gql.(dropClaimGQL); ok {
-					bw.log.Info("Claiming drop from inventory", "drop", prog.Reward, "category", prog.Game)
 					if _, err := claimGQL.ClaimDropRewards(ctx, prog.DropInstanceID); err != nil {
 						bw.log.Warn("Failed to auto-claim completed drop", "drop", prog.Reward, "error", err)
+					} else {
+						bw.log.Info("Claiming drop from inventory", "drop", prog.Reward, "category", prog.Game)
 					}
 				}
 			}

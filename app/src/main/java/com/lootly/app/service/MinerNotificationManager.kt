@@ -96,6 +96,8 @@ class MinerNotificationManager(private val context: Context) {
                 "Standby · Hourly" to "No eligible items"
             snapshot.runState == MinerRunState.SCANNING_BADGES || snapshot.runState == MinerRunState.STARTING ->
                 "Scanning · Queue" to "Badges & drops"
+            snapshot.runState == MinerRunState.ERROR ->
+                "Error · Check app" to (snapshot.lastError?.take(60) ?: "Tap to inspect")
             else ->
                 "Stopped · Off" to "Tap Resume to start"
         }

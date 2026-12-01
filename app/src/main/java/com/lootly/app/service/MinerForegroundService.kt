@@ -145,7 +145,9 @@ class MinerForegroundService : Service() {
     private fun startMiningSession() {
         val session = app.sessionStore.session.value
         if (session == null) {
+            promoteToForeground()
             app.minerRepository.appendAppLog(LogLevel.WARN, "Auth", "Cannot start miner: not logged in")
+            ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
             stopSelf()
             return
         }
@@ -154,6 +156,9 @@ class MinerForegroundService : Service() {
             promoteToForeground()
             return
         }
+
+        // Clean up any previous bridge/server/process before (re)starting
+        releaseResources()
 
         shuttingDown = false
         manualPaused = false
@@ -204,6 +209,17 @@ class MinerForegroundService : Service() {
             if (result.isSuccess) {
                 app.minerRepository.updateRunState(MinerRunState.SCANNING_BADGES)
                 startApiSyncLoop()
+                // Sync persisted Badges/Drops filter preferences once Go control API is listening
+                val badges = app.sessionStore.badgesEnabled.value
+                val drops = app.sessionStore.dropsEnabled.value
+                if (!badges || !drops) {
+                    launch {
+                        repeat(5) {
+                            delay(1_500L)
+                            if (pm.setFilters(badges, drops)) return@launch
+                        }
+                    }
+                }
             } else {
                 app.minerRepository.updateRunState(
                     MinerRunState.ERROR,
@@ -249,6 +265,9 @@ class MinerForegroundService : Service() {
     }
 
     private suspend fun handleToggleManualPause() {
+        if (app.sessionStore.autoPauseEnabled.value && twitchInForeground) {
+            return
+        }
         manualPaused = !manualPaused
         reconcilePauseState()
     }
@@ -268,12 +287,14 @@ class MinerForegroundService : Service() {
                 app.minerRepository.updateRunState(MinerRunState.PAUSED_MANUAL)
             }
             else -> {
-                pm.resumeWatch()
                 val snap = app.minerRepository.status.value
                 val next = when {
                     snap.activeCampaign != null -> MinerRunState.MINING_ACTIVE
                     snap.eligibleCampaignCount == 0 && snap.runState == MinerRunState.STANDBY_NO_BADGES -> MinerRunState.STANDBY_NO_BADGES
                     else -> MinerRunState.SCANNING_BADGES
+                }
+                if (next != MinerRunState.STANDBY_NO_BADGES) {
+                    pm.resumeWatch()
                 }
                 app.minerRepository.updateRunState(next)
             }
