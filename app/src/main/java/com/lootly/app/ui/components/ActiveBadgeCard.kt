@@ -47,10 +47,14 @@ import androidx.compose.material.icons.rounded.PushPin
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material.icons.rounded.WorkspacePremium
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Surface
+import androidx.compose.material3.SwipeToDismissBox
+import androidx.compose.material3.SwipeToDismissBoxValue
 import androidx.compose.material3.Text
+import androidx.compose.material3.rememberSwipeToDismissBoxState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -85,6 +89,7 @@ import kotlin.math.PI
 import kotlin.math.sin
 import kotlinx.coroutines.launch
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ActiveBadgeCard(
     snapshot: MinerStatusSnapshot,
@@ -102,6 +107,17 @@ fun ActiveBadgeCard(
     val isPaused = snapshot.runState.isPaused || !snapshot.runState.isServiceActive
 
     val context = LocalContext.current
+    val uiPrefs = remember(context) {
+        context.getSharedPreferences("lootly_ui_prefs", android.content.Context.MODE_PRIVATE)
+    }
+    var hiddenKeys by remember {
+        mutableStateOf(uiPrefs.getStringSet("hidden_drop_keys", emptySet())?.toSet() ?: emptySet())
+    }
+    val toggleHiddenKey: (String) -> Unit = { key ->
+        val updated = if (key in hiddenKeys) hiddenKeys - key else hiddenKeys + key
+        hiddenKeys = updated
+        uiPrefs.edit().putStringSet("hidden_drop_keys", updated).apply()
+    }
     val linkAccountLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.StartActivityForResult()
     ) {
@@ -110,28 +126,29 @@ fun ActiveBadgeCard(
     val refreshRotation = remember { Animatable(0f) }
     val scope = rememberCoroutineScope()
 
-    val sortedEligible = remember(snapshot.eligibleBadges, snapshot.activeCampaign, pinned, badgesEnabled, dropsEnabled) {
-        val base = snapshot.eligibleBadges.ifEmpty {
-            val c = snapshot.activeCampaign
-            if (c != null) {
-                listOf(
-                    EligibleBadgeItem(
-                        campaignName = c.campaignName,
-                        badgeName = c.badgeName,
-                        allTiers = c.badgeName,
-                        gameName = c.category,
-                        badgeImageUrl = c.badgeImageUrl,
-                        requiredMinutes = c.requiredMinutes.takeIf { it > 0 } ?: 30
-                    )
+    val sortedEligible = remember(snapshot.eligibleBadges, snapshot.activeCampaign, pinned, badgesEnabled, dropsEnabled, hiddenKeys) {
+        val raw = snapshot.eligibleBadges.toMutableList()
+        val c = snapshot.activeCampaign
+        if (c != null && raw.none { it.badgeName.equals(c.badgeName, ignoreCase = true) || it.campaignName.equals(c.campaignName, ignoreCase = true) }) {
+            raw.add(
+                0,
+                EligibleBadgeItem(
+                    campaignName = c.campaignName,
+                    badgeName = c.badgeName,
+                    allTiers = c.badgeName,
+                    gameName = c.category,
+                    badgeImageUrl = c.badgeImageUrl,
+                    requiredMinutes = c.requiredMinutes.takeIf { it > 0 } ?: 30
                 )
-            } else {
-                emptyList()
-            }
-        }.filter { item ->
+            )
+        }
+        val base = raw.filter { item ->
             if (item.isDrop) dropsEnabled else badgesEnabled
         }
         base.sortedWith(
-            compareByDescending<EligibleBadgeItem> {
+            compareBy<EligibleBadgeItem> {
+                "${it.campaignName}::${it.badgeName}" in hiddenKeys
+            }.thenByDescending {
                 !pinned.isNullOrBlank() &&
                     (it.badgeName.equals(pinned, ignoreCase = true) ||
                         it.campaignName.equals(pinned, ignoreCase = true))
@@ -448,18 +465,42 @@ fun ActiveBadgeCard(
                             contentType = { _, _ -> "eligible_row" }
                         ) { index, item ->
                             val itemKey = "${item.campaignName}::${item.badgeName}"
-                            val isHighlighted = itemKey == highlightedKey
+                            val isHidden = itemKey in hiddenKeys
+                            val isHighlighted = itemKey == highlightedKey && !isHidden
                             val isPinned = !pinned.isNullOrBlank() &&
                                 (item.badgeName.equals(pinned, ignoreCase = true) ||
                                     (isHighlighted && item.campaignName.equals(pinned, ignoreCase = true)))
                             val isUnlinked = !item.isLinked
                             val amber = Color(0xFFF5A623)
 
+                            val swipeState = rememberSwipeToDismissBoxState(
+                                confirmValueChange = { value ->
+                                    if (value == SwipeToDismissBoxValue.EndToStart) {
+                                        toggleHiddenKey(itemKey)
+                                    }
+                                    false
+                                }
+                            )
+
+                            SwipeToDismissBox(
+                                state = swipeState,
+                                enableDismissFromStartToEnd = false,
+                                enableDismissFromEndToStart = true,
+                                backgroundContent = {
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxSize()
+                                            .clip(RoundedCornerShape(10.dp))
+                                            .background(Color(0xFF202332))
+                                    )
+                                }
+                            ) {
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .clip(RoundedCornerShape(10.dp))
-                                    .alpha(if (isUnlinked) 0.72f else 1f)
+                                    .background(MinerColors.Panel)
+                                    .alpha(if (isHidden) 0.35f else if (isUnlinked) 0.72f else 1f)
                                     .clickable {
                                         if (isUnlinked) {
                                             val url = item.accountLinkUrl.ifBlank { "https://www.twitch.tv/drops/campaigns" }
@@ -523,7 +564,7 @@ fun ActiveBadgeCard(
                                     }
                                 }
                                 Spacer(modifier = Modifier.width(8.dp))
-                                if (isUnlinked) {
+                                if (isUnlinked && !isHidden) {
                                     Icon(
                                         imageVector = Icons.Rounded.WarningAmber,
                                         contentDescription = "Account not linked",
@@ -531,14 +572,6 @@ fun ActiveBadgeCard(
                                         tint = amber
                                     )
                                     Spacer(modifier = Modifier.width(5.dp))
-                                } else if (isHighlighted) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.PlayArrow,
-                                        contentDescription = "Active",
-                                        modifier = Modifier.size(13.dp),
-                                        tint = Color(0xFFC4A1FF)
-                                    )
-                                    Spacer(modifier = Modifier.width(2.dp))
                                 }
                                 val shownMinutes = if (isHighlighted && !isUnlinked && active != null && active.remainingMinutes > 0) {
                                     active.remainingMinutes
@@ -552,10 +585,12 @@ fun ActiveBadgeCard(
                                     fontWeight = if (isHighlighted && !isUnlinked) FontWeight.SemiBold else FontWeight.Medium
                                 )
                             }
+                            }
 
                             if (index < sortedEligible.lastIndex) {
                                 val next = sortedEligible[index + 1]
-                                val isGroupBoundary = item.isDrop != next.isDrop || item.isLinked != next.isLinked
+                                val nextHidden = "${next.campaignName}::${next.badgeName}" in hiddenKeys
+                                val isGroupBoundary = isHidden != nextHidden || item.isDrop != next.isDrop || item.isLinked != next.isLinked
                                 if (isGroupBoundary) {
                                     HorizontalDivider(
                                         modifier = Modifier.padding(horizontal = 8.dp, vertical = 8.dp),

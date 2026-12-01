@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"os"
 	"slices"
 	"sort"
 	"strings"
@@ -94,20 +95,55 @@ func NewBadgeWatcher(cfg config.BadgeWatcherConfig, gqlClient badgeGQL, httpClie
 	if httpClient == nil {
 		httpClient = &http.Client{Timeout: 20 * time.Second}
 	}
-	return &BadgeWatcher{
-		cfg:           cfg,
-		gql:           gqlClient,
-		httpClient:    httpClient,
-		log:           log,
-		blacklist:     b,
-		defaults:      defaults,
+	bw := &BadgeWatcher{
+		cfg:              cfg,
+		gql:              gqlClient,
+		httpClient:       httpClient,
+		log:              log,
+		blacklist:        b,
+		defaults:         defaults,
 		tracked:          make(map[string]badgeTracked),
 		lastEligible:     make(map[string]badgeCampaign),
-		stalledSkipUntil: make(map[string]time.Time),
+		stalledSkipUntil: loadStalledSkipMap(),
 		channelIDs:       make(map[string]string),
-		badgesEnabled: true,
-		dropsEnabled:  true,
-		refreshCh:     make(chan struct{}, 1),
+		badgesEnabled:    true,
+		dropsEnabled:     true,
+		refreshCh:        make(chan struct{}, 1),
+	}
+	return bw
+}
+
+const stalledSkipFile = "stalled_skip.json"
+
+func loadStalledSkipMap() map[string]time.Time {
+	m := make(map[string]time.Time)
+	data, err := os.ReadFile(stalledSkipFile)
+	if err != nil {
+		return m
+	}
+	var raw map[string]time.Time
+	if err := json.Unmarshal(data, &raw); err != nil {
+		return m
+	}
+	now := time.Now()
+	for k, until := range raw {
+		if now.Before(until) {
+			m[k] = until
+		}
+	}
+	return m
+}
+
+func saveStalledSkipMap(m map[string]time.Time) {
+	now := time.Now()
+	active := make(map[string]time.Time, len(m))
+	for k, until := range m {
+		if now.Before(until) {
+			active[k] = until
+		}
+	}
+	if data, err := json.Marshal(active); err == nil {
+		_ = os.WriteFile(stalledSkipFile, data, 0o600)
 	}
 }
 
@@ -267,6 +303,7 @@ func (bw *BadgeWatcher) syncTrackedProgress(ctx context.Context, remove func(str
 			if cur.stalledTicks >= 2 {
 				stalled = true
 				bw.stalledSkipUntil[strings.ToLower(cur.username)] = now.Add(30 * time.Minute)
+				saveStalledSkipMap(bw.stalledSkipUntil)
 				delete(bw.tracked, id)
 			} else {
 				bw.tracked[id] = cur

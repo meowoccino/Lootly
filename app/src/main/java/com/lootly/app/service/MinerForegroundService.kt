@@ -62,6 +62,30 @@ class MinerForegroundService : Service() {
         notificationManager.ensureChannels()
         logParser = MinerLogParser()
         controlClient = MinerControlClient()
+        registerNetworkRetryCallback()
+    }
+
+    private var networkCallback: android.net.ConnectivityManager.NetworkCallback? = null
+    private var sawInitialNetwork = false
+
+    private fun registerNetworkRetryCallback() {
+        runCatching {
+            val cm = getSystemService(android.net.ConnectivityManager::class.java) ?: return
+            val cb = object : android.net.ConnectivityManager.NetworkCallback() {
+                override fun onAvailable(network: android.net.Network) {
+                    if (!sawInitialNetwork) {
+                        sawInitialNetwork = true
+                        return
+                    }
+                    serviceScope.launch {
+                        kotlinx.coroutines.delay(2500)
+                        handleForceRefreshBadges()
+                    }
+                }
+            }
+            cm.registerDefaultNetworkCallback(cb)
+            networkCallback = cb
+        }
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -109,6 +133,10 @@ class MinerForegroundService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onDestroy() {
+        networkCallback?.let { cb ->
+            runCatching { getSystemService(android.net.ConnectivityManager::class.java)?.unregisterNetworkCallback(cb) }
+        }
+        networkCallback = null
         releaseResources()
         serviceScope.cancel()
         super.onDestroy()
