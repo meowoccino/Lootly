@@ -522,8 +522,10 @@ func (c *Client) ClaimDropRewards(ctx context.Context, dropInstanceID string) (b
 	}
 
 	switch resp.ClaimDropRewards.Status {
-	case "ELIGIBLE_FOR_ALL", "DROP_INSTANCE_ALREADY_CLAIMED":
+	case "ELIGIBLE_FOR_ALL":
 		return true, nil
+	case "DROP_INSTANCE_ALREADY_CLAIMED":
+		return false, nil
 	default:
 		return false, fmt.Errorf("ClaimDropRewards unexpected status: %s", resp.ClaimDropRewards.Status)
 	}

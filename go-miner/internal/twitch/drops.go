@@ -383,10 +383,6 @@ func (c *Client) ClaimAllDropsFromInventory(ctx context.Context) error {
 				dropName = drop.BenefitEdges[0].Benefit.Name
 			}
 
-			c.Log.Event(ctx, model.EventDropClaim, "Claiming drop from inventory",
-				"drop", dropName,
-				"category", categoryName)
-
 			// Mark as attempted before calling the API to prevent duplicates.
 			c.claimedDrops.Store(drop.ID, true)
 
@@ -400,9 +396,10 @@ func (c *Client) ClaimAllDropsFromInventory(ctx context.Context) error {
 					c.Log.Warn("Failed to claim drop from inventory",
 						"drop", dropName, "error", err)
 				}
-			} else if !claimed {
-				c.Log.Warn("Drop claim was not accepted",
-					"drop", dropName)
+			} else if claimed {
+				c.Log.Event(ctx, model.EventDropClaim, "Claiming drop from inventory",
+					"drop", dropName,
+					"category", categoryName)
 			}
 
 			sleepDuration := time.Duration(5+rand.IntN(5)) * time.Second
