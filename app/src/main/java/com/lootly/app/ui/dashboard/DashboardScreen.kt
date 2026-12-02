@@ -16,7 +16,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.CloudDownload
 import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -32,6 +32,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -56,6 +57,7 @@ import java.net.HttpURLConnection
 import java.net.URL
 import java.util.Locale
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
 
@@ -83,6 +85,8 @@ fun DashboardScreen(
     var showLogoutDialog by remember { mutableStateOf(false) }
     var showEligible by remember { mutableStateOf(false) }
     var latestRelease by remember { mutableStateOf<Pair<String, String>?>(null) }
+    var updateProgress by remember { mutableStateOf<Int?>(null) }
+    val scope = rememberCoroutineScope()
     val session = uiState.session
 
     LaunchedEffect(Unit) {
@@ -97,9 +101,22 @@ fun DashboardScreen(
                 if (conn.responseCode == 200) {
                     val json = JSONObject(conn.inputStream.bufferedReader().readText())
                     val tag = json.optString("tag_name").trim().removePrefix("v")
-                    val url = json.optString("html_url").ifBlank { "https://github.com/meowoccino/Lootly/releases/latest" }
+                    val assets = json.optJSONArray("assets")
+                    var apkUrl: String? = null
+                    if (assets != null) {
+                        for (i in 0 until assets.length()) {
+                            val asset = assets.optJSONObject(i) ?: continue
+                            val name = asset.optString("name")
+                            val dl = asset.optString("browser_download_url")
+                            if (name.endsWith(".apk", ignoreCase = true) && dl.startsWith("https://github.com/meowoccino/Lootly/")) {
+                                apkUrl = dl
+                                break
+                            }
+                        }
+                    }
+                    val fallbackUrl = json.optString("html_url").ifBlank { "https://github.com/meowoccino/Lootly/releases/latest" }
                     val cur = BuildConfig.VERSION_NAME.trim().removePrefix("v")
-                    if (tag.isNotBlank() && isNewerVersion(tag, cur)) tag to url else null
+                    if (tag.isNotBlank() && isNewerVersion(tag, cur)) tag to (apkUrl ?: fallbackUrl) else null
                 } else null
             }.getOrNull()
         }
@@ -189,53 +206,118 @@ fun DashboardScreen(
                     )
                 }
 
-                latestRelease?.let { (tag, url) ->
-                    Row(
-                        modifier = Modifier
-                            .clip(CircleShape)
-                            .background(Color(0xFF9146FF).copy(alpha = 0.18f))
-                            .clickable {
-                                runCatching {
-                                    context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
-                                }
-                            }
-                            .padding(horizontal = 8.dp, vertical = 4.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(3.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Download,
-                            contentDescription = "Update available",
-                            modifier = Modifier.size(13.dp),
-                            tint = Color(0xFFC4A1FF)
-                        )
-                        Text(
-                            text = tag,
-                            color = Color(0xFFC4A1FF),
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.SemiBold
-                        )
-                    }
-                }
-
-                Switch(
-                    checked = uiState.minerStatus.runState.isServiceActive,
-                    onCheckedChange = { enabled ->
-                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                        if (session == null && enabled) {
-                            onLoginClick()
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    latestRelease?.let { (_, downloadUrl) ->
+                        val pct = updateProgress
+                        if (pct != null) {
+                            Text(
+                                text = "$pct%",
+                                color = Color(0xFFC4A1FF),
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
                         } else {
-                            onMasterToggle(enabled)
+                            Icon(
+                                imageVector = Icons.Rounded.CloudDownload,
+                                contentDescription = "Install update",
+                                modifier = Modifier
+                                    .size(22.dp)
+                                    .clickable {
+                                        if (!downloadUrl.endsWith(".apk", ignoreCase = true)) {
+                                            runCatching {
+                                                context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(downloadUrl)))
+                                            }
+                                            return@clickable
+                                        }
+                                        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O &&
+                                            !context.packageManager.canRequestPackageInstalls()
+                                        ) {
+                                            runCatching {
+                                                context.startActivity(
+                                                    Intent(
+                                                        android.provider.Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                                                        Uri.parse("package:${context.packageName}")
+                                                    )
+                                                )
+                                            }
+                                            return@clickable
+                                        }
+                                        scope.launch {
+                                            updateProgress = 0
+                                            val apkFile = withContext(Dispatchers.IO) {
+                                                runCatching {
+                                                    val dir = java.io.File(context.cacheDir, "updates").apply { mkdirs() }
+                                                    val out = java.io.File(dir, "Lootly.apk")
+                                                    val conn = (URL(downloadUrl).openConnection() as HttpURLConnection).apply {
+                                                        instanceFollowRedirects = true
+                                                        connectTimeout = 10_000
+                                                        readTimeout = 30_000
+                                                        setRequestProperty("User-Agent", "Lootly-Android")
+                                                    }
+                                                    val total = conn.contentLengthLong
+                                                    conn.inputStream.use { input ->
+                                                        out.outputStream().use { output ->
+                                                            val buf = ByteArray(16 * 1024)
+                                                            var read = 0L
+                                                            while (true) {
+                                                                val n = input.read(buf)
+                                                                if (n <= 0) break
+                                                                output.write(buf, 0, n)
+                                                                read += n
+                                                                if (total > 0) {
+                                                                    val p = ((read * 100) / total).toInt().coerceIn(0, 100)
+                                                                    withContext(Dispatchers.Main) { updateProgress = p }
+                                                                }
+                                                            }
+                                                        }
+                                                    }
+                                                    out
+                                                }.getOrNull()
+                                            }
+                                            updateProgress = null
+                                            if (apkFile != null && apkFile.exists()) {
+                                                runCatching {
+                                                    val uri = androidx.core.content.FileProvider.getUriForFile(
+                                                        context,
+                                                        "${context.packageName}.fileprovider",
+                                                        apkFile
+                                                    )
+                                                    val installIntent = Intent(Intent.ACTION_VIEW).apply {
+                                                        setDataAndType(uri, "application/vnd.android.package-archive")
+                                                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+                                                    }
+                                                    context.startActivity(installIntent)
+                                                }
+                                            }
+                                        }
+                                    },
+                                tint = Color(0xFFC4A1FF)
+                            )
                         }
-                    },
-                    colors = SwitchDefaults.colors(
-                        checkedThumbColor = MinerColors.Ground,
-                        checkedTrackColor = MinerColors.TwitchViolet,
-                        uncheckedThumbColor = MinerColors.TextSecondary,
-                        uncheckedTrackColor = MinerColors.Hairline,
-                        uncheckedBorderColor = MinerColors.Hairline
+                    }
+
+                    Switch(
+                        checked = uiState.minerStatus.runState.isServiceActive,
+                        onCheckedChange = { enabled ->
+                            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                            if (session == null && enabled) {
+                                onLoginClick()
+                            } else {
+                                onMasterToggle(enabled)
+                            }
+                        },
+                        colors = SwitchDefaults.colors(
+                            checkedThumbColor = MinerColors.Ground,
+                            checkedTrackColor = MinerColors.TwitchViolet,
+                            uncheckedThumbColor = MinerColors.TextSecondary,
+                            uncheckedTrackColor = MinerColors.Hairline,
+                            uncheckedBorderColor = MinerColors.Hairline
+                        )
                     )
-                )
+                }
             }
 
             if (!uiState.permissionHealth.allHealthy) {
