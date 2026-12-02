@@ -21,15 +21,15 @@ Lootly (`com.lootly.app`) is a native Kotlin Android app (Jetpack Compose Materi
 
 ### Features
 
-1. **WebView Login & Auto-Start:**
-   - Native `LoginActivity` loads `https://www.twitch.tv/login` and extracts `auth-token`, `twilight-user`, and `unique_id` cookies directly from Android `CookieManager`.
-   - Credentials are saved in Android Keystore-backed `EncryptedSharedPreferences` (`MasterKey` AES-256 GCM).
+1. **HTTPS WebView Login & Auto-Start:**
+   - Native `LoginActivity` loads `https://www.twitch.tv/login` with strict HTTPS-only navigation enforcement and extracts `auth-token`, `twilight-user`, and `unique_id` cookies directly from Android `CookieManager`.
+   - Credentials are saved exclusively in Android Keystore-backed `EncryptedSharedPreferences` (`MasterKey` AES-256 GCM) and passed to the Go engine via in-memory environment variables with no redundant on-disk cookie files.
    - Starts background mining automatically on app launch (when signed in) and right after login—no copy-pasting of OAuth tokens, Client IDs, or passwords.
 
-2. **Headless WebView Integrity Bridge:**
-   - Runs an isolated offscreen Android WebView sharing the logged-in session with image, video, and font loading disabled.
+2. **Hardened Headless WebView Integrity Bridge:**
+   - Runs an isolated offscreen Android WebView sharing the logged-in session with image, video, and font loading disabled, strictly restricted to `https://*.twitch.tv` origins.
    - Captures and caches `Client-Integrity` tokens, `User-Agent`, `X-Device-Id`, and `Client-Session-Id` headers required by Twitch GQL.
-   - Exposes a local loopback HTTP bridge (`127.0.0.1`) secured with a per-session random token to supply fresh headers to the Go engine on demand, regenerating tokens on integrity challenge errors.
+   - Exposes a local loopback HTTP bridge (`127.0.0.1`) secured with a per-session random secret verified via constant-time comparison to supply fresh headers to the Go engine on demand, regenerating tokens on integrity challenge errors.
 
 3. **Streamless HLS Metadata & HEAD Watch Mode:**
    - Fetches only HLS playlists (`.m3u8`) and sends HTTP `HEAD` requests to lowest-quality video segments (`usher.ttvnw.net`) alongside spade heartbeat telemetry instead of downloading video.
@@ -38,7 +38,7 @@ Lootly (`com.lootly.app`) is a native Kotlin Android app (Jetpack Compose Materi
 4. **Global Badges & In-Game Drops Discovery, Multi-Tier Handling & Account Linking:**
    - **Global Badges & In-Game Drops:** Automatically scans, farms, and claims free watch-to-earn in-game drops alongside global watch-time badges (indexed from Twitch GQL Drops Inventory and `streamdatabase.com/twitch/global-badges` every hour with a random 4-minute offset).
    - **Independent Badges / Drops Toggles:** Turn Global Badges or In-Game Drops on and off independently right from the main screen.
-   - **In-App Account Linking:** Unlinked game drop campaigns appear below eligible items (right above any dimmed hidden items); tapping one opens Twitch's account-linking page directly inside the app and automatically refreshes drop eligibility when you return.
+   - **HTTPS In-App Account Linking:** Unlinked game drop campaigns appear below eligible items (right above any dimmed hidden items); tapping one opens Twitch's account-linking page directly inside the app (enforcing HTTPS-only navigation) and automatically refreshes drop eligibility when you return.
    - **Multi-Tier & Daily Cap Handling:** Resolves multi-tier badge and drop progressions in ascending tier order, calculates per-tier step durations dynamically, prioritizes items in Auto order (earliest expiration date first, then shortest unowned tier), and rotates away from multi-day events once a daily watch cap is reached.
 
 5. **Live Watch Drops Sync, Manual Selection & Smarter Stream Switching:**
@@ -55,8 +55,8 @@ Lootly (`com.lootly.app`) is a native Kotlin Android app (Jetpack Compose Materi
    - Shows unified dot-format status titles (`Scanning · Queue`, `Paused · Twitch`, `Paused · Manual`, `Standby · Hourly`, `Stopped · Off`, `Claimed · Drop`) across the ongoing notification (with progress percentage, estimated time remaining, and Pause, Resume, and Stop controls) and the main UI.
    - Enters Zero-Battery Standby when no eligible items remain, releasing the partial WakeLock until the next catalog scan.
 
-8. **Redesigned Single-Screen Dark UI & In-App Update Check:**
-   - Cleaner single-screen dark layout featuring minimal icon controls, independent **Badges** and **Drops** toggles, an Auto-Pause TV switch, an auto-hiding Permission Health Bar (collapses once Usage Stats, Battery Optimization, and Notifications are granted), and a subtle `↓ X.Y` update pill next to your username when a newer GitHub Release is available.
+8. **Redesigned Single-Screen Dark UI & In-App Update Download/Install:**
+   - Cleaner single-screen dark layout featuring minimal icon controls, independent **Badges** and **Drops** toggles, an Auto-Pause TV switch, an auto-hiding Permission Health Bar (collapses once Usage Stats, Battery Optimization, and Notifications are granted), and a clean **CloudDownload** icon next to the power switch when a newer GitHub Release is available—tapping it downloads `Lootly.apk` directly in-app with live percentage progress and launches the Android package installer.
    - **Hero Card with Liquid Progress Fill:** Displays the active badge or drop with a liquid fill level on the icon indicating progress, unified dot-format status title, streamer name, category, and the **Auto/Pin icon** (`Auto` / `Manual` mode) in the Hero icon bar.
    - **Inline Expandable Queue:** Expandable list for eligible drops and badges sorted in Auto priority order (actively farming item first, then earliest expiration date), featuring a soft red `<24h` expiring clock indicator on items ending within 24 hours, unlinked drops below eligible items for one-tap in-app account linking, and swipe-left to hide / swipe-right to unhide items into a dimmed bottom section (persisted across restarts).
    - **Flat Log Console:** Permanently expanded flat monospace console with `HH:mm:ss` timestamps, color-coded log levels, and noise/debug spam filtering.
@@ -128,21 +128,23 @@ Output APK:
 
 Declared in `app/src/main/AndroidManifest.xml`:
 
-1. **`android.permission.INTERNET`:** Connects to Twitch GQL APIs, HLS playlists, segment servers, Twitch account-linking pages, GitHub Releases for update checks, the local loopback integrity bridge, and loads badge and drop icons via Coil.
+1. **`android.permission.INTERNET`:** Connects to Twitch GQL APIs, HLS playlists, segment servers, Twitch account-linking pages, GitHub Releases for update checks and in-app APK downloads, the local loopback integrity bridge, and loads badge and drop icons via Coil.
 2. **`android.permission.ACCESS_NETWORK_STATE`:** Detects Wi-Fi and cellular connectivity changes to pause, resume, or auto-refresh the active queue on network switches.
 3. **`android.permission.FOREGROUND_SERVICE` & `android.permission.FOREGROUND_SERVICE_DATA_SYNC`:** Keeps `MinerForegroundService` running in the background (`dataSync` type) while the screen is off or the app is minimized, handling Android 15 and 16+'s 6-hour rolling `dataSync` limit via `onTimeout()`.
 4. **`android.permission.POST_NOTIFICATIONS`:** Shows the ongoing notification (unified dot-format status title, progress percentage, badge or drop name, remaining time, and Pause, Resume, and Stop buttons) and alerts when a reward is claimed (Android 13 and newer).
 5. **`android.permission.WAKE_LOCK`:** Holds a `PARTIAL_WAKE_LOCK` while an eligible badge or drop is actively mining so watch heartbeats continue with the screen off; released when no items remain.
 6. **`android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS`:** Prompts to exempt Lootly from Doze and OEM background battery restrictions.
-7. **`android.permission.PACKAGE_USAGE_STATS`:** Used by `AppUsageMonitor` to detect when the official Twitch app (`tv.twitch.android.app`) is in the foreground so Auto-Pause can halt watch heartbeats.
+7. **`android.permission.REQUEST_INSTALL_PACKAGES`:** Allows Lootly to launch the Android package installer after downloading an updated `Lootly.apk` in-app.
+8. **`android.permission.PACKAGE_USAGE_STATS`:** Used by `AppUsageMonitor` to detect when the official Twitch app (`tv.twitch.android.app`) is in the foreground so Auto-Pause can halt watch heartbeats.
 
 ---
 
 ## 4. Security & Privacy
 
 - **No Analytics:** Zero tracking SDKs, telemetry, Firebase, or ad libraries.
-- **Encrypted Credentials:** Session cookies and tokens are stored in Android Keystore `EncryptedSharedPreferences`; no plaintext credentials are written to disk or shared storage.
-- **Local Loopback IPC:** Communication between the Kotlin app and Go binary uses `127.0.0.1` HTTP sockets authenticated with a per-session random secret.
+- **Hardened Encrypted Session Storage:** Session cookies and tokens are stored exclusively in Android Keystore `EncryptedSharedPreferences` and passed via in-memory environment variables; redundant on-disk cookie files have been removed so no plaintext credentials are written to disk or shared storage.
+- **Strict WebView & HTTPS Enforcement:** The headless integrity bridge is restricted to `https://*.twitch.tv` origins, and HTTPS-only navigation is enforced across login and in-app account-linking screens.
+- **Constant-Time Local Loopback IPC Auth:** Communication between the Kotlin app and Go binary uses `127.0.0.1` HTTP sockets authenticated with a per-session random secret verified via constant-time comparison.
 - **Standard App Sandbox:** Runs inside the standard Android app sandbox without root or Shizuku.
 
 ---
@@ -166,7 +168,7 @@ Declared in `app/src/main/AndroidManifest.xml`:
    - Multi-tier global badge and in-game drop discovery, StreamDatabase to Twitch Inventory matcher, unlinked drop surfacing, dynamic step duration calculator, priority queue sorter, randomized scan, switch, and claim delays, and daily watch-cap rotator (`internal/watcher/streamdatabase.go`, `internal/watcher/badge.go`, `internal/watcher/loop.go`, `internal/twitch/drops.go`).
    - Live per-channel Watch Drops sync (`DropCurrentSessionContext`), active stream drop verification, 2-minute stall detection with automatic stream failover (persisted via `stalled_skip.json`), and live progress calculation in `/api/streamers`.
    - Loopback HTTP control endpoints (`POST /api/control/pause`, `POST /api/control/resume`, `POST /api/control/refresh-badges`, `POST /api/control/pin-badge`, and `POST /api/control/set-filters`).
-   - Stripped desktop Cgo/X11 systray dependencies for pure-Go Android ARM64 builds.
+   - Stripped desktop Cgo/X11 systray dependencies and disabled the unused upstream Go self-update check for cleaner, faster Android ARM64 startup.
 
 ---
 
