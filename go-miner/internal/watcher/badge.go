@@ -426,8 +426,31 @@ func (bw *BadgeWatcher) evaluate(ctx context.Context, add func(context.Context, 
 				allInventoryCampaigns = mergeInventoryAndDashboardCampaigns(inventory.Campaigns, dashCampaigns)
 			}
 		}
+		badgeNames := make(map[string]bool, len(eligibleOrdered)*2)
+		for _, bc := range eligibleOrdered {
+			if n := strings.ToLower(strings.TrimSpace(bc.Name)); n != "" {
+				badgeNames[n] = true
+			}
+			for _, bn := range bc.BadgeNames {
+				if n := strings.ToLower(strings.TrimSpace(bn)); n != "" {
+					badgeNames[n] = true
+				}
+			}
+		}
 		for _, c := range allActiveInGameDropCampaigns(allInventoryCampaigns, now) {
 			if _, exists := eligible[c.ID]; exists || campaignCompleted(c, completed) {
+				continue
+			}
+			dupBadge := badgeNames[strings.ToLower(strings.TrimSpace(c.Name))]
+			if !dupBadge {
+				for _, bn := range c.BadgeNames {
+					if badgeNames[strings.ToLower(strings.TrimSpace(bn))] {
+						dupBadge = true
+						break
+					}
+				}
+			}
+			if dupBadge {
 				continue
 			}
 			if c.IsLinked {
