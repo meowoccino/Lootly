@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"runtime"
 	"strings"
 
 	"github.com/Guliveer/twitch-miner-go/internal/constants"
@@ -163,6 +164,9 @@ func (a *Authenticator) saveCookies() {
 	a.cookieJar.Set("auth-token", a.authToken)
 	if a.userID != "" {
 		a.cookieJar.Set("persistent", a.userID)
+	}
+	if runtime.GOOS == "android" {
+		return
 	}
 	if err := a.cookieJar.Save(a.cookieFile); err != nil {
 		a.log.Warn("Failed to save cookies", "error", err)
