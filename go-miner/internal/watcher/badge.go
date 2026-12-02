@@ -115,6 +115,39 @@ func NewBadgeWatcher(cfg config.BadgeWatcherConfig, gqlClient badgeGQL, httpClie
 }
 
 const stalledSkipFile = "stalled_skip.json"
+const hiddenCampaignsFile = "hidden_campaigns.json"
+
+func loadHiddenCampaigns() map[string]bool {
+	m := make(map[string]bool)
+	data, err := os.ReadFile(hiddenCampaignsFile)
+	if err != nil {
+		return m
+	}
+	var names []string
+	if err := json.Unmarshal(data, &names); err != nil {
+		return m
+	}
+	for _, n := range names {
+		clean := strings.ToLower(strings.TrimSpace(n))
+		if clean != "" {
+			m[clean] = true
+		}
+	}
+	return m
+}
+
+func isCampaignHidden(c badgeCampaign, hidden map[string]bool) bool {
+	if len(hidden) == 0 {
+		return false
+	}
+	if hidden[strings.ToLower(strings.TrimSpace(c.Name))] {
+		return true
+	}
+	if len(c.BadgeNames) > 0 && hidden[strings.ToLower(strings.TrimSpace(c.BadgeNames[0]))] {
+		return true
+	}
+	return false
+}
 
 func loadStalledSkipMap() map[string]time.Time {
 	m := make(map[string]time.Time)
@@ -612,10 +645,14 @@ func (bw *BadgeWatcher) evaluate(ctx context.Context, add func(context.Context, 
 		emitEligible(c, false)
 	}
 	bw.log.Info("🏅 Badge campaigns evaluated", "catalog", len(campaigns), "eligible", len(eligibleOrdered), "active", used, "owned_badges", len(owned), "completed_campaigns", len(completed))
+	hiddenSet := loadHiddenCampaigns()
 	for _, c := range eligibleOrdered {
 		id := c.ID
 		if used >= limit || ctx.Err() != nil {
 			break
+		}
+		if pinned == "" && isCampaignHidden(c, hiddenSet) {
+			continue
 		}
 		bw.mu.Lock()
 		_, exists := bw.tracked[id]

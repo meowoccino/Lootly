@@ -116,13 +116,31 @@ fun ActiveBadgeCard(
     val hiddenKeysState = remember {
         mutableStateOf(uiPrefs.getStringSet("hidden_drop_keys", emptySet())?.toSet() ?: emptySet())
     }
+    val writeHiddenToGo: (Set<String>) -> Unit = remember(context) {
+        { keys ->
+            runCatching {
+                val arr = org.json.JSONArray()
+                keys.forEach { k ->
+                    k.split("::").forEach { part ->
+                        val clean = part.trim()
+                        if (clean.isNotEmpty()) arr.put(clean)
+                    }
+                }
+                java.io.File(context.filesDir, "hidden_campaigns.json").writeText(arr.toString())
+            }
+        }
+    }
+    LaunchedEffect(Unit) {
+        writeHiddenToGo(hiddenKeysState.value)
+    }
     val hiddenKeys = hiddenKeysState.value
-    val toggleHiddenKey: (String) -> Unit = remember(uiPrefs) {
+    val toggleHiddenKey: (String) -> Unit = remember(uiPrefs, writeHiddenToGo) {
         { key ->
             val current = hiddenKeysState.value
             val updated = if (key in current) current - key else current + key
             hiddenKeysState.value = updated
             uiPrefs.edit().putStringSet("hidden_drop_keys", updated).apply()
+            writeHiddenToGo(updated)
         }
     }
     val linkAccountLauncher = rememberLauncherForActivityResult(

@@ -336,12 +336,20 @@ class MinerForegroundService : Service() {
                 val campaign = controlClient.fetchActiveBadgeCampaign(pm.analyticsPort, pm.apiKey)
                 if (campaign != null) {
                     app.minerRepository.updateActiveCampaign(campaign)
+                } else {
+                    val state = app.minerRepository.status.value.runState
+                    if (state == MinerRunState.SCANNING_BADGES || state == MinerRunState.STANDBY_NO_BADGES) {
+                        app.minerRepository.updateActiveCampaign(null)
+                    }
                 }
             }
         }
     }
 
     private fun handleGoLogLine(rawLine: String) {
+        if (rawLine.contains("Pinned campaign completed or unavailable")) {
+            app.minerRepository.updatePinnedCampaign(null)
+        }
         val parsed = logParser.parseLine(rawLine)
         parsed.logEntry?.let { app.minerRepository.appendParsedEntry(it) }
 
@@ -453,8 +461,11 @@ class MinerForegroundService : Service() {
 
         appUsageMonitor?.stop()
         appUsageMonitor = null
-        processManager?.stop()
+        val pmToStop = processManager
         processManager = null
+        if (pmToStop != null) {
+            Thread({ runCatching { pmToStop.stop() } }, "Lootly-StopMiner").start()
+        }
         integrityHttpServer?.stop()
         integrityHttpServer = null
         integrityBridge?.destroy()
