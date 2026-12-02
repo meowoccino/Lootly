@@ -145,7 +145,7 @@ func (m *Miner) runCampaignSync(ctx context.Context) error {
 				break
 			}
 		}
-		if !hasDrops {
+		if !hasDrops || m.badgeWatcher != nil {
 			return
 		}
 		if err := m.twitch.SyncCampaigns(ctx, streamers); err != nil {
