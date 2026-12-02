@@ -47,7 +47,8 @@ class LinkAccountActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
 
         val targetUrl = intent.getStringExtra(EXTRA_URL)
-            ?.takeIf { it.isNotBlank() }
+            ?.trim()
+            ?.takeIf { it.startsWith("https://", ignoreCase = true) }
             ?: "https://www.twitch.tv/drops/campaigns"
 
         setContent {
@@ -90,10 +91,20 @@ class LinkAccountActivity : ComponentActivity() {
                             WebView(ctx).apply {
                                 settings.javaScriptEnabled = true
                                 settings.domStorageEnabled = true
+                                settings.allowFileAccess = false
+                                settings.allowContentAccess = false
                                 val cm = CookieManager.getInstance()
                                 cm.setAcceptCookie(true)
                                 cm.setAcceptThirdPartyCookies(this, true)
-                                webViewClient = WebViewClient()
+                                webViewClient = object : WebViewClient() {
+                                    override fun shouldOverrideUrlLoading(
+                                        view: WebView?,
+                                        request: android.webkit.WebResourceRequest?
+                                    ): Boolean {
+                                        val url = request?.url?.toString() ?: return true
+                                        return !url.startsWith("https://", ignoreCase = true)
+                                    }
+                                }
                                 loadUrl(targetUrl)
                                 webView = this
                             }

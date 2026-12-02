@@ -79,7 +79,12 @@ class IntegrityHttpBridgeServer(
                 }
             }
 
-            if (headers["x-bridge-secret"] != secret) {
+            val providedSecret = headers["x-bridge-secret"].orEmpty()
+            if (!java.security.MessageDigest.isEqual(
+                    providedSecret.toByteArray(Charsets.UTF_8),
+                    secret.toByteArray(Charsets.UTF_8)
+                )
+            ) {
                 writeResponse(conn.getOutputStream(), 401, "Unauthorized", """{"error":"unauthorized"}""")
                 return
             }

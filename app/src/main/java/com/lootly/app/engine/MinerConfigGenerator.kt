@@ -42,7 +42,9 @@ class MinerConfigGenerator(
         atomicWrite(accountConfigYaml, yaml)
 
         val cookieFile = File(cookiesDir, "$login.json")
-        atomicWrite(cookieFile, buildCookieJarJson(session))
+        if (cookieFile.exists()) {
+            cookieFile.delete()
+        }
 
         return GeneratedPaths(
             primaryConfigYaml = primaryConfigYaml,

@@ -93,7 +93,7 @@ class LoginActivity : ComponentActivity() {
             javaScriptEnabled = true
             domStorageEnabled = true
             javaScriptCanOpenWindowsAutomatically = true
-            mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
+            mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
             userAgentString = userAgentString
                 .replace("; wv", "")
                 .replace(Regex("Version/\\d+\\.\\d+\\s"), "")
@@ -123,8 +123,8 @@ class LoginActivity : ComponentActivity() {
             }
 
             override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
-                val url = request?.url?.toString() ?: return false
-                return !(url.startsWith("http://") || url.startsWith("https://"))
+                val url = request?.url?.toString() ?: return true
+                return !url.startsWith("https://", ignoreCase = true)
             }
         }
 

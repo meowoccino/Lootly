@@ -177,6 +177,21 @@ class WebViewIntegrityBridge(
             cookieManager.setAcceptThirdPartyCookies(this, true)
             addJavascriptInterface(JsIntegrityCallback(), JS_BRIDGE_NAME)
             webViewClient = object : WebViewClient() {
+                private fun isTrustedTwitchUrl(rawUrl: String?): Boolean {
+                    if (rawUrl.isNullOrBlank()) return false
+                    val uri = android.net.Uri.parse(rawUrl)
+                    val host = uri.host?.lowercase(Locale.ROOT) ?: return false
+                    return uri.scheme.equals("https", ignoreCase = true) &&
+                        (host == "twitch.tv" || host.endsWith(".twitch.tv"))
+                }
+
+                override fun shouldOverrideUrlLoading(
+                    view: WebView?,
+                    request: WebResourceRequest?
+                ): Boolean {
+                    return !isTrustedTwitchUrl(request?.url?.toString())
+                }
+
                 override fun shouldInterceptRequest(
                     view: WebView?,
                     request: WebResourceRequest?
@@ -190,7 +205,7 @@ class WebViewIntegrityBridge(
 
                 override fun onPageFinished(view: WebView?, url: String?) {
                     super.onPageFinished(view, url)
-                    if (destroyed || view == null) return
+                    if (destroyed || view == null || !isTrustedTwitchUrl(url)) return
                     pageBooted = true
                     view.evaluateJavascript(INJECT_FETCH_OBSERVER_JS, null)
                     val currentSession = activeSession ?: session

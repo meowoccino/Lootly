@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"runtime"
 	"strings"
 	"syscall"
 	"time"
@@ -158,7 +159,9 @@ func main() {
 
 	twitchRuntime := runtimecfg.LoadTwitchFromEnv(rootLog.Logger)
 
-	utils.SafeGo(func() { runAutoUpdate(rootLog, *autoUpdate) })
+	if runtime.GOOS != "android" {
+		utils.SafeGo(func() { runAutoUpdate(rootLog, *autoUpdate) })
+	}
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
