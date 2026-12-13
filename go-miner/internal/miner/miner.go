@@ -43,7 +43,13 @@ type Miner struct {
 	skipUnauth        bool
 	oneTimeEvent      model.Event
 
-	running atomic.Bool
+	running     atomic.Bool
+	watchPaused atomic.Bool
+
+	badgeControlMu     sync.Mutex
+	badgesEnabled      bool
+	dropsEnabled       bool
+	pendingPinCampaign string
 
 	catWatcher   *watcher.CategoryWatcher
 	teamWatcher  *watcher.TeamWatcher
@@ -84,6 +90,8 @@ func NewMiner(cfg *config.AccountConfig, log *logger.Logger, runtime *runtimecfg
 		priorities:        cfg.ParsedPriorities(),
 		lastWatching:      make(map[string]bool),
 		runtime:           runtime,
+		badgesEnabled:     os.Getenv("LOOTLY_BADGES_ENABLED") != "false",
+		dropsEnabled:      os.Getenv("LOOTLY_DROPS_ENABLED") != "false",
 	}
 
 	store, err := streakstore.Open(streakDir(), cfg.Username)
@@ -312,9 +320,17 @@ func (m *Miner) Run(ctx context.Context) error {
 
 	if m.cfg.BadgeWatcher.Enabled {
 		defaults := m.getStreamerDefaults()
-		m.badgeWatcher = watcher.NewBadgeWatcher(m.cfg.BadgeWatcher, m.twitch.GQLClient(), nil, m.log, m.cfg.Blacklist, defaults)
+		bw := watcher.NewBadgeWatcher(m.cfg.BadgeWatcher, m.twitch.GQLClient(), nil, m.log, m.cfg.Blacklist, defaults)
+		bw.SetPauseChecker(m.IsWatchPaused)
+		m.badgeControlMu.Lock()
+		bw.SetFilters(m.badgesEnabled, m.dropsEnabled)
+		if m.pendingPinCampaign != "" {
+			bw.SetPinnedCampaign(m.pendingPinCampaign)
+		}
+		m.badgeWatcher = bw
+		m.badgeControlMu.Unlock()
 		g.Go(func() error {
-			return m.badgeWatcher.Run(ctx, m.addStreamer, m.removeStreamerWithReason, m.getStreamers)
+			return bw.Run(ctx, m.addStreamer, m.removeStreamerWithReason, m.getStreamers)
 		})
 	}
 

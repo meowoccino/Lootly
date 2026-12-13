@@ -91,6 +91,7 @@ type streamerSummary struct {
 	IsCategoryWatched bool                `json:"is_category_watched"`
 	IsBadgeWatched    bool                `json:"is_badge_watched"`
 	BadgeCampaign     string              `json:"badge_campaign,omitempty"`
+	BadgeName         string              `json:"badge_name,omitempty"`
 	BadgeImageURL     string              `json:"badge_image_url,omitempty"`
 	ChannelPoints     int                 `json:"channel_points"`
 	StreamerURL       string              `json:"streamer_url"`
@@ -327,6 +328,7 @@ func (s *AnalyticsServer) handleStreamers(w http.ResponseWriter, r *http.Request
 			IsCategoryWatched: streamer.IsCategoryWatched,
 			IsBadgeWatched:    streamer.IsBadgeWatched,
 			BadgeCampaign:     streamer.BadgeCampaign,
+			BadgeName:         streamer.BadgeName,
 			BadgeImageURL:     streamer.BadgeImageURL,
 			ChannelPoints:     streamer.ChannelPoints,
 			StreamerURL:       streamer.StreamerURL,
@@ -337,36 +339,46 @@ func (s *AnalyticsServer) handleStreamers(w http.ResponseWriter, r *http.Request
 		if streamer.Stream != nil {
 			summary.ViewersCount = streamer.Stream.ViewersCount
 			summary.Title = streamer.Stream.Title
-
-			if len(streamer.Stream.Campaigns) > 0 {
-				drops := make([]dropProgressShort, 0)
-				for _, c := range streamer.Stream.Campaigns {
-					gameName := ""
-					if c.Game != nil {
-						gameName = c.Game.DisplayName
-					}
-					for _, d := range c.Drops {
-						if d == nil {
-							continue
-						}
-						reward := d.Benefit
-						if reward == "" {
-							reward = d.Name
-						}
-						drops = append(drops, dropProgressShort{
-							Game:            gameName,
-							Reward:          reward,
-							ProgressPercent: d.PercentageProgress,
-							WatchedMinutes:  d.CurrentMinutesWatched,
-							RequiredMinutes: d.MinutesRequired,
-							IsClaimable:     d.IsClaimable,
-							IsClaimed:       d.IsClaimed,
-						})
-					}
+		}
+		if streamer.IsBadgeWatched && streamer.ActiveBadgeDrop != nil && streamer.ActiveBadgeDrop.RequiredMinutes > 0 {
+			d := streamer.ActiveBadgeDrop
+			summary.ActiveDrops = []dropProgressShort{{
+				Game:            d.Game,
+				Reward:          d.Reward,
+				ProgressPercent: d.ProgressPercent,
+				WatchedMinutes:  d.WatchedMinutes,
+				RequiredMinutes: d.RequiredMinutes,
+				IsClaimable:     d.IsClaimable,
+				IsClaimed:       d.IsClaimed,
+			}}
+		} else if !streamer.IsBadgeWatched && streamer.Stream != nil && len(streamer.Stream.Campaigns) > 0 {
+			drops := make([]dropProgressShort, 0)
+			for _, c := range streamer.Stream.Campaigns {
+				gameName := ""
+				if c.Game != nil {
+					gameName = c.Game.DisplayName
 				}
-				if len(drops) > 0 {
-					summary.ActiveDrops = drops
+				for _, d := range c.Drops {
+					if d == nil {
+						continue
+					}
+					reward := d.Benefit
+					if reward == "" {
+						reward = d.Name
+					}
+					drops = append(drops, dropProgressShort{
+						Game:            gameName,
+						Reward:          reward,
+						ProgressPercent: d.PercentageProgress,
+						WatchedMinutes:  d.CurrentMinutesWatched,
+						RequiredMinutes: d.MinutesRequired,
+						IsClaimable:     d.IsClaimable,
+						IsClaimed:       d.IsClaimed,
+					})
 				}
+			}
+			if len(drops) > 0 {
+				summary.ActiveDrops = drops
 			}
 		}
 		if len(summary.ActiveDrops) == 0 && streamer.ActiveBadgeDrop != nil && streamer.ActiveBadgeDrop.RequiredMinutes > 0 {

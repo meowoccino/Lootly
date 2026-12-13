@@ -90,28 +90,48 @@ fun EligibleListScreen(
         }.filter { item ->
             if (item.isDrop) dropsEnabled else badgesEnabled
         }
-        base.sortedWith(
-            compareByDescending<EligibleBadgeItem> {
-                !pinned.isNullOrBlank() &&
-                    (it.badgeName.equals(pinned, ignoreCase = true) ||
-                        it.campaignName.equals(pinned, ignoreCase = true))
-            }.thenByDescending { it.isLinked }
-                .thenBy { it.isDrop }
-                .thenBy { it.endsAtIso.ifBlank { "9999-12-31T23:59:59Z" } }
-                .thenBy { it.requiredMinutes }
-        )
+        val originalOrder = base.withIndex().associate { (idx, item) ->
+            "${item.campaignName}::${item.badgeName}" to idx
+        }
+        val linkedBase = base.filter { it.isLinked }
+        val pinnedTopKey = if (!pinned.isNullOrBlank()) {
+            val matched = linkedBase.firstOrNull { it.badgeName.equals(pinned, ignoreCase = true) }
+                ?: linkedBase.firstOrNull { it.campaignName.equals(pinned, ignoreCase = true) }
+            matched?.let { "${it.campaignName}::${it.badgeName}" }
+        } else null
+
+        base.sortedWith(Comparator { a, b ->
+            val keyA = "${a.campaignName}::${a.badgeName}"
+            val keyB = "${b.campaignName}::${b.badgeName}"
+            val pinA = pinnedTopKey != null && keyA == pinnedTopKey
+            val pinB = pinnedTopKey != null && keyB == pinnedTopKey
+            if (pinA != pinB) return@Comparator pinB.compareTo(pinA)
+            if (a.isLinked != b.isLinked) return@Comparator b.isLinked.compareTo(a.isLinked)
+            if (a.isDrop != b.isDrop) return@Comparator a.isDrop.compareTo(b.isDrop)
+
+            val endA = a.endsAtIso.ifBlank { "9999-12-31T23:59:59Z" }
+            val endB = b.endsAtIso.ifBlank { "9999-12-31T23:59:59Z" }
+            val endCmp = endA.compareTo(endB)
+            if (endCmp != 0) return@Comparator endCmp
+
+            if (!a.campaignName.equals(b.campaignName, ignoreCase = true)) {
+                val reqCmp = a.requiredMinutes.compareTo(b.requiredMinutes)
+                if (reqCmp != 0) return@Comparator reqCmp
+            }
+            (originalOrder[keyA] ?: 0).compareTo(originalOrder[keyB] ?: 0)
+        })
     }
 
     // Highlight at most ONE single active/pinned tier (never multiple tiers of the same campaign)
     val highlightedKey = remember(sortedEligible, active, pinned) {
         val linked = sortedEligible.filter { it.isLinked }
         val matched = when {
-            !pinned.isNullOrBlank() ->
-                linked.firstOrNull { it.badgeName.equals(pinned, ignoreCase = true) }
-                    ?: linked.firstOrNull { it.campaignName.equals(pinned, ignoreCase = true) }
             active != null ->
                 linked.firstOrNull { it.badgeName.equals(active.badgeName, ignoreCase = true) }
                     ?: linked.firstOrNull { it.campaignName.equals(active.campaignName, ignoreCase = true) }
+            !pinned.isNullOrBlank() ->
+                linked.firstOrNull { it.badgeName.equals(pinned, ignoreCase = true) }
+                    ?: linked.firstOrNull { it.campaignName.equals(pinned, ignoreCase = true) }
             else -> null
         }
         matched?.let { "${it.campaignName}::${it.badgeName}" }

@@ -12,6 +12,11 @@ import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
 import org.json.JSONObject
 
+sealed interface ActiveCampaignFetchResult {
+    data class Success(val campaign: ActiveBadgeCampaign?) : ActiveCampaignFetchResult
+    data object Failure : ActiveCampaignFetchResult
+}
+
 class MinerControlClient(
     private val httpClient: OkHttpClient = OkHttpClient.Builder()
         .connectTimeout(3, TimeUnit.SECONDS)
@@ -46,8 +51,14 @@ class MinerControlClient(
         }
 
     suspend fun fetchActiveBadgeCampaign(port: Int, apiKey: String): ActiveBadgeCampaign? =
+        when (val res = fetchActiveBadgeCampaignResult(port, apiKey)) {
+            is ActiveCampaignFetchResult.Success -> res.campaign
+            ActiveCampaignFetchResult.Failure -> null
+        }
+
+    suspend fun fetchActiveBadgeCampaignResult(port: Int, apiKey: String): ActiveCampaignFetchResult =
         withContext(Dispatchers.IO) {
-            if (port <= 0) return@withContext null
+            if (port <= 0) return@withContext ActiveCampaignFetchResult.Failure
             runCatching {
                 val request = Request.Builder()
                     .url("http://127.0.0.1:$port/api/streamers")
@@ -55,15 +66,15 @@ class MinerControlClient(
                     .get()
                     .build()
                 httpClient.newCall(request).execute().use { response ->
-                    if (!response.isSuccessful) return@use null
+                    if (!response.isSuccessful) return@use ActiveCampaignFetchResult.Failure
                     val body = response.body?.string().orEmpty()
-                    val arr = parseStreamersArray(body) ?: return@use null
+                    val arr = parseStreamersArray(body) ?: return@use ActiveCampaignFetchResult.Failure
 
                     var fallbackOnline: JSONObject? = null
                     for (i in 0 until arr.length()) {
                         val item = arr.optJSONObject(i) ?: continue
                         if (item.optBoolean("is_badge_watched", false)) {
-                            return@use toActiveBadgeCampaign(item)
+                            return@use ActiveCampaignFetchResult.Success(toActiveBadgeCampaign(item))
                         }
                         if (fallbackOnline == null && item.optBoolean("is_online", false)) {
                             fallbackOnline = item
@@ -71,12 +82,12 @@ class MinerControlClient(
                     }
                     val drops = fallbackOnline?.optJSONArray("active_drops")
                     if (fallbackOnline != null && drops != null && drops.length() > 0) {
-                        toActiveBadgeCampaign(fallbackOnline)
+                        ActiveCampaignFetchResult.Success(toActiveBadgeCampaign(fallbackOnline))
                     } else {
-                        null
+                        ActiveCampaignFetchResult.Success(null)
                     }
                 }
-            }.getOrNull()
+            }.getOrDefault(ActiveCampaignFetchResult.Failure)
         }
 
     private fun parseStreamersArray(body: String): JSONArray? {
@@ -92,14 +103,15 @@ class MinerControlClient(
         val username = item.optString("username")
         val displayName = item.optString("display_name").ifBlank { username }
         val badgeCampaign = item.optString("badge_campaign")
+        val explicitBadgeName = item.optString("badge_name").trim()
         val game = item.optString("game")
         val imageUrl = item.optString("badge_image_url").takeIf { it.isNotBlank() }
 
         val badgeNames = item.optJSONArray("badge_names")
-        val preferredBadgeName = if (badgeNames != null && badgeNames.length() > 0) {
-            badgeNames.optString(0).ifBlank { badgeCampaign }
-        } else {
-            badgeCampaign
+        val preferredBadgeName = when {
+            explicitBadgeName.isNotBlank() -> explicitBadgeName
+            badgeNames != null && badgeNames.length() > 0 -> badgeNames.optString(0).ifBlank { badgeCampaign }
+            else -> badgeCampaign
         }
 
         val activeDrops = item.optJSONArray("active_drops")
@@ -107,6 +119,7 @@ class MinerControlClient(
 
         val dropReward = selectedDrop?.optString("reward").orEmpty()
         val finalBadgeName = when {
+            explicitBadgeName.isNotBlank() && (dropReward.isBlank() || matchesName(dropReward, explicitBadgeName)) -> explicitBadgeName
             dropReward.isNotBlank() && (preferredBadgeName.isBlank() || preferredBadgeName.equals(badgeCampaign, ignoreCase = true)) -> dropReward
             preferredBadgeName.isNotBlank() -> preferredBadgeName
             dropReward.isNotBlank() -> dropReward

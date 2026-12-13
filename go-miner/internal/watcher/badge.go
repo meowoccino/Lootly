@@ -85,6 +85,7 @@ type BadgeWatcher struct {
 	pinnedCampaign  string
 	badgesEnabled   bool
 	dropsEnabled    bool
+	isPaused        func() bool
 	refreshCh       chan struct{}
 }
 
@@ -107,8 +108,8 @@ func NewBadgeWatcher(cfg config.BadgeWatcherConfig, gqlClient badgeGQL, httpClie
 		lastEligible:     make(map[string]badgeCampaign),
 		stalledSkipUntil: loadStalledSkipMap(),
 		channelIDs:       make(map[string]string),
-		badgesEnabled:    true,
-		dropsEnabled:     true,
+		badgesEnabled:    !strings.EqualFold(strings.TrimSpace(os.Getenv("LOOTLY_BADGES_ENABLED")), "false"),
+		dropsEnabled:     !strings.EqualFold(strings.TrimSpace(os.Getenv("LOOTLY_DROPS_ENABLED")), "false"),
 		refreshCh:        make(chan struct{}, 1),
 	}
 	return bw
@@ -140,13 +141,42 @@ func isCampaignHidden(c badgeCampaign, hidden map[string]bool) bool {
 	if len(hidden) == 0 {
 		return false
 	}
-	if hidden[strings.ToLower(strings.TrimSpace(c.Name))] {
+	campLower := strings.ToLower(strings.TrimSpace(c.Name))
+	activeTier := c.Name
+	if len(c.BadgeNames) > 0 && strings.TrimSpace(c.BadgeNames[0]) != "" {
+		activeTier = c.BadgeNames[0]
+	}
+	tierLower := strings.ToLower(strings.TrimSpace(activeTier))
+	if campLower != "" && tierLower != "" && hidden[campLower+"::"+tierLower] {
 		return true
 	}
-	if len(c.BadgeNames) > 0 && hidden[strings.ToLower(strings.TrimSpace(c.BadgeNames[0]))] {
+	if tierLower != "" && hidden[tierLower] {
+		return true
+	}
+	if (!c.IsInGameDrop || len(c.BadgeNames) <= 1) && campLower != "" && hidden[campLower] {
 		return true
 	}
 	return false
+}
+
+func activeCampaignBadgeMeta(c badgeCampaign, prog *model.BadgeDropProgress) (string, string) {
+	badgeName := c.Name
+	if len(c.BadgeNames) > 0 && strings.TrimSpace(c.BadgeNames[0]) != "" {
+		badgeName = c.BadgeNames[0]
+	}
+	if prog != nil && strings.TrimSpace(prog.Reward) != "" {
+		for _, bn := range c.BadgeNames {
+			if strings.EqualFold(strings.TrimSpace(bn), strings.TrimSpace(prog.Reward)) {
+				badgeName = bn
+				break
+			}
+		}
+	}
+	imgURL := c.BadgeImageURLs[badgeName]
+	if imgURL == "" {
+		imgURL = c.BadgeImageURL
+	}
+	return badgeName, imgURL
 }
 
 func loadStalledSkipMap() map[string]time.Time {
@@ -216,6 +246,14 @@ func (bw *BadgeWatcher) SetFilters(badges, drops bool) {
 	bw.mu.Unlock()
 }
 
+// SetPauseChecker wires a callback reporting whether watch heartbeats are paused,
+// preventing stall-watchdog ticks from incrementing while paused.
+func (bw *BadgeWatcher) SetPauseChecker(fn func() bool) {
+	bw.mu.Lock()
+	bw.isPaused = fn
+	bw.mu.Unlock()
+}
+
 func matchesBadgePin(c badgeCampaign, pinned string) bool {
 	if strings.EqualFold(c.ID, pinned) || strings.EqualFold(c.Name, pinned) {
 		return true
@@ -260,6 +298,7 @@ func (bw *BadgeWatcher) Run(ctx context.Context, add func(context.Context, *mode
 
 func (bw *BadgeWatcher) syncTrackedProgress(ctx context.Context, remove func(string, string), get func() []*model.Streamer) {
 	bw.mu.Lock()
+	pauseFn := bw.isPaused
 	if len(bw.tracked) == 0 {
 		bw.mu.Unlock()
 		return
@@ -273,6 +312,10 @@ func (bw *BadgeWatcher) syncTrackedProgress(ctx context.Context, remove func(str
 		eligibleCopy[k] = v
 	}
 	bw.mu.Unlock()
+
+	if pauseFn != nil && pauseFn() {
+		return
+	}
 
 	raw, err := bw.gql.GetDropsInventory(ctx)
 	if err != nil {
@@ -301,8 +344,13 @@ func (bw *BadgeWatcher) syncTrackedProgress(ctx context.Context, remove func(str
 		watchedMinutes := 0
 		if prog != nil && prog.RequiredMinutes > 0 {
 			watchedMinutes = prog.WatchedMinutes
+			badgeName, imgURL := activeCampaignBadgeMeta(camp, prog)
 			streamer.Mu.Lock()
 			streamer.ActiveBadgeDrop = prog
+			streamer.BadgeName = badgeName
+			if imgURL != "" {
+				streamer.BadgeImageURL = imgURL
+			}
 			streamer.Mu.Unlock()
 			bw.log.Info("Drop progress",
 				"reward", prog.Reward,
@@ -521,25 +569,21 @@ func (bw *BadgeWatcher) evaluate(ctx context.Context, add func(context.Context, 
 		return unlinkedDrops[i].Name < unlinkedDrops[j].Name
 	})
 
-	// Retire completed campaigns, stale channels, or lower-priority targets
-	// (e.g. after pinning a different item or returning to Auto) before filling free slots.
+	// Retire completed campaigns, hidden campaigns, stale channels, or lower-priority
+	// targets (e.g. after pinning a different item or returning to Auto) before filling free slots.
+	hiddenSet := loadHiddenCampaigns()
 	campaignLookupCache := make(map[string]badgeCampaignLookup)
-	topEligibleID := ""
-	if len(eligibleOrdered) > 0 {
-		topEligibleID = eligibleOrdered[0].ID
-	}
-	// Before retiring a currently tracked valid streamer for a higher-priority
-	// campaign, verify that topEligibleID actually has a live eligible stream so
-	// we don't remove and immediately re-add the current streamer.
-	topEligibleHasCandidate := false
-	if topEligibleID != "" && bw.cfg.StreamerLimit == 1 {
+	precheckedCandidates := make(map[string]*badgeCandidate)
+	precheckedErr := make(map[string]error)
+	precheckedDone := make(map[string]bool)
+
+	bestTargetID := ""
+	bestTargetHasCandidate := false
+	if len(eligibleOrdered) > 0 && bw.cfg.StreamerLimit == 1 {
 		bw.mu.Lock()
-		needsRetargetCheck := false
-		for id := range bw.tracked {
-			if id != topEligibleID {
-				needsRetargetCheck = true
-				break
-			}
+		trackedCopy := make(map[string]badgeTracked, len(bw.tracked))
+		for k, v := range bw.tracked {
+			trackedCopy[k] = v
 		}
 		retargetReserved := make(map[string]bool, len(bw.stalledSkipUntil))
 		for login, until := range bw.stalledSkipUntil {
@@ -548,22 +592,52 @@ func (bw *BadgeWatcher) evaluate(ctx context.Context, add func(context.Context, 
 			}
 		}
 		bw.mu.Unlock()
-		if needsRetargetCheck {
-			if cand, err := bw.findCampaignCandidate(ctx, eligibleOrdered[0], retargetReserved, campaignLookupCache); err == nil && cand != nil {
-				topEligibleHasCandidate = true
+
+		if len(trackedCopy) > 0 {
+			currentStreamers := get()
+			for _, c := range eligibleOrdered {
+				if ctx.Err() != nil {
+					break
+				}
+				if pinned == "" && isCampaignHidden(c, hiddenSet) {
+					continue
+				}
+				if tr, ok := trackedCopy[c.ID]; ok {
+					if s := findStreamer(currentStreamers, tr.username); s != nil && badgeStreamerValid(s, c) {
+						bestTargetID = c.ID
+						bestTargetHasCandidate = true
+						break
+					}
+				}
+				cand, err := bw.findCampaignCandidate(ctx, c, retargetReserved, campaignLookupCache)
+				precheckedCandidates[c.ID] = cand
+				precheckedErr[c.ID] = err
+				precheckedDone[c.ID] = true
+				if err == nil && cand != nil {
+					bestTargetID = c.ID
+					bestTargetHasCandidate = true
+					break
+				}
 			}
 		}
 	}
+
 	bw.mu.Lock()
 	bw.lastEligible = eligible
 	for id, tr := range bw.tracked {
 		campaign, eligibleNow := eligible[id]
+		isHiddenNow := eligibleNow && pinned == "" && isCampaignHidden(campaign, hiddenSet)
 		streamer := findStreamer(get(), tr.username)
-		shouldRetarget := topEligibleID != "" && id != topEligibleID && bw.cfg.StreamerLimit == 1 && topEligibleHasCandidate
-		valid := eligibleNow && !shouldRetarget && streamer != nil && badgeStreamerValid(streamer, campaign)
+		shouldRetarget := bestTargetID != "" && id != bestTargetID && bw.cfg.StreamerLimit == 1 && bestTargetHasCandidate
+		valid := eligibleNow && !isHiddenNow && !shouldRetarget && streamer != nil && badgeStreamerValid(streamer, campaign)
 		if valid {
 			prog := campaignDropProgress(campaign, allInventoryCampaigns)
+			badgeName, imgURL := activeCampaignBadgeMeta(campaign, prog)
 			streamer.Mu.Lock()
+			streamer.BadgeName = badgeName
+			if imgURL != "" {
+				streamer.BadgeImageURL = imgURL
+			}
 			streamer.BadgeReward = rewards[id]
 			streamer.ActiveBadgeDrop = prog
 			streamer.Mu.Unlock()
@@ -578,7 +652,9 @@ func (bw *BadgeWatcher) evaluate(ctx context.Context, add func(context.Context, 
 		}
 		if tr.added {
 			reason := "badge_stream_no_longer_eligible"
-			if shouldRetarget {
+			if isHiddenNow {
+				reason = "badge_campaign_hidden"
+			} else if shouldRetarget {
 				reason = "badge_priority_retarget"
 			} else if !eligibleNow {
 				reason = "badge_campaign_completed_or_expired"
@@ -668,7 +744,6 @@ func (bw *BadgeWatcher) evaluate(ctx context.Context, add func(context.Context, 
 		emitEligible(c, false)
 	}
 	bw.log.Info("🏅 Badge campaigns evaluated", "catalog", len(campaigns), "eligible", len(eligibleOrdered), "active", used, "owned_badges", len(owned), "completed_campaigns", len(completed))
-	hiddenSet := loadHiddenCampaigns()
 	for _, c := range eligibleOrdered {
 		id := c.ID
 		if used >= limit || ctx.Err() != nil {
@@ -683,7 +758,15 @@ func (bw *BadgeWatcher) evaluate(ctx context.Context, add func(context.Context, 
 		if exists {
 			continue
 		}
-		candidate, err := bw.findCampaignCandidate(ctx, c, reserved, campaignLookupCache)
+		var (
+			candidate *badgeCandidate
+			err       error
+		)
+		if precheckedDone[id] && (precheckedCandidates[id] == nil || !reserved[strings.ToLower(precheckedCandidates[id].stream.Username)]) {
+			candidate, err = precheckedCandidates[id], precheckedErr[id]
+		} else {
+			candidate, err = bw.findCampaignCandidate(ctx, c, reserved, campaignLookupCache)
+		}
 		if err != nil {
 			bw.log.Warn("Failed to find badge stream", "campaign", c.Name, "category", c.GameSlug, "error", err)
 			continue
@@ -694,19 +777,18 @@ func (bw *BadgeWatcher) evaluate(ctx context.Context, add func(context.Context, 
 		}
 		if existing := findStreamer(get(), candidate.stream.Username); existing != nil {
 			prog := campaignDropProgress(c, allInventoryCampaigns)
+			activeBadgeName, activeImg := activeCampaignBadgeMeta(c, prog)
 			existing.Mu.Lock()
 			existing.IsBadgeWatched = true
 			existing.BadgeCampaign = c.Name
-			existing.BadgeImageURL = c.BadgeImageURL
+			existing.BadgeName = activeBadgeName
+			existing.BadgeImageURL = activeImg
 			existing.BadgeReward = rewards[id]
 			existing.ActiveBadgeDrop = prog
 			if len(candidate.campaignIDs) > 0 {
 				existing.Stream.CampaignIDs = append([]string(nil), candidate.campaignIDs...)
 			}
 			existing.Mu.Unlock()
-			if prog != nil && prog.RequiredMinutes > 0 {
-				bw.log.Info("Drop progress", "reward", prog.Reward, "streamer", existing.Username, "progress", fmt.Sprintf("%d%% [%d/%d]", prog.ProgressPercent, prog.WatchedMinutes, prog.RequiredMinutes))
-			}
 			initMin := 0
 			if prog != nil {
 				initMin = prog.WatchedMinutes
@@ -716,17 +798,20 @@ func (bw *BadgeWatcher) evaluate(ctx context.Context, add func(context.Context, 
 			bw.mu.Unlock()
 			reserved[strings.ToLower(candidate.stream.Username)] = true
 			used++
-			bw.log.Info("🏅 Using existing streamer for badge campaign", "streamer", candidate.stream.Username, "campaign", c.Name, "category", c.GameSlug, "badges", strings.Join(c.BadgeNames, ", "), "badge_image_url", c.BadgeImageURL)
+			bw.log.Info("🏅 Using existing streamer for badge campaign", "streamer", candidate.stream.Username, "campaign", c.Name, "category", c.GameSlug, "badges", activeBadgeName, "badge_image_url", activeImg)
+			if prog != nil && prog.RequiredMinutes > 0 {
+				bw.log.Info("Drop progress", "reward", prog.Reward, "streamer", existing.Username, "progress", fmt.Sprintf("%d%% [%d/%d]", prog.ProgressPercent, prog.WatchedMinutes, prog.RequiredMinutes))
+			}
 			continue
 		}
-		s := bw.badgeStreamer(ctx, candidate.stream, c, candidate.campaignIDs)
-		s.BadgeReward = rewards[id]
 		prog := campaignDropProgress(c, allInventoryCampaigns)
+		activeBadgeName, activeImg := activeCampaignBadgeMeta(c, prog)
+		s := bw.badgeStreamer(ctx, candidate.stream, c, candidate.campaignIDs)
+		s.BadgeName = activeBadgeName
+		s.BadgeImageURL = activeImg
+		s.BadgeReward = rewards[id]
 		s.ActiveBadgeDrop = prog
 		add(ctx, s)
-		if prog != nil && prog.RequiredMinutes > 0 {
-			bw.log.Info("Drop progress", "reward", prog.Reward, "streamer", s.Username, "progress", fmt.Sprintf("%d%% [%d/%d]", prog.ProgressPercent, prog.WatchedMinutes, prog.RequiredMinutes))
-		}
 		initMin := 0
 		if prog != nil {
 			initMin = prog.WatchedMinutes
@@ -736,7 +821,10 @@ func (bw *BadgeWatcher) evaluate(ctx context.Context, add func(context.Context, 
 		bw.mu.Unlock()
 		reserved[strings.ToLower(candidate.stream.Username)] = true
 		used++
-		bw.log.Info("🏅 Discovered badge campaign stream", "streamer", candidate.stream.Username, "campaign", c.Name, "category", c.GameSlug, "badges", strings.Join(c.BadgeNames, ", "), "badge_image_url", c.BadgeImageURL)
+		bw.log.Info("🏅 Discovered badge campaign stream", "streamer", candidate.stream.Username, "campaign", c.Name, "category", c.GameSlug, "badges", activeBadgeName, "badge_image_url", activeImg)
+		if prog != nil && prog.RequiredMinutes > 0 {
+			bw.log.Info("Drop progress", "reward", prog.Reward, "streamer", s.Username, "progress", fmt.Sprintf("%d%% [%d/%d]", prog.ProgressPercent, prog.WatchedMinutes, prog.RequiredMinutes))
+		}
 	}
 }
 
@@ -1049,6 +1137,9 @@ func unmarkBadge(streamers []*model.Streamer, username string) {
 		s.Mu.Lock()
 		s.IsBadgeWatched = false
 		s.BadgeCampaign = ""
+		s.BadgeName = ""
+		s.BadgeImageURL = ""
+		s.ActiveBadgeDrop = nil
 		s.BadgeReward = model.RewardDeadline{}
 		s.Mu.Unlock()
 	}

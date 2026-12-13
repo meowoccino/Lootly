@@ -224,6 +224,20 @@ func main() {
 	}
 	analyticsServer := setupAnalyticsServer(listenAddr, rootLog, mgr, accountStore)
 	analyticsServer.SetControlHandlers(server.ControlHandlers{
+		OnPause: func(_ string) {
+			for _, e := range mgr.Entries() {
+				if e.Miner != nil {
+					e.Miner.PauseWatch()
+				}
+			}
+		},
+		OnResume: func() {
+			for _, e := range mgr.Entries() {
+				if e.Miner != nil {
+					e.Miner.ResumeWatch()
+				}
+			}
+		},
 		OnRefreshBadges: func() {
 			for _, e := range mgr.Entries() {
 				if e.Miner != nil {

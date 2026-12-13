@@ -37,8 +37,9 @@ type Streamer struct {
 	CategorySlug      string         `json:"category_slug,omitempty"`
 	IsTeamWatched     bool           `json:"is_team_watched"`
 	TeamName          string         `json:"team_name,omitempty"`
-	IsBadgeWatched    bool           `json:"is_badge_watched"`
+	IsBadgeWatched    bool               `json:"is_badge_watched"`
 	BadgeCampaign     string             `json:"badge_campaign,omitempty"`
+	BadgeName         string             `json:"badge_name,omitempty"`
 	BadgeImageURL     string             `json:"badge_image_url,omitempty"`
 	ActiveBadgeDrop   *BadgeDropProgress `json:"-"`
 	BadgeReward       RewardDeadline `json:"-"`

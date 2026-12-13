@@ -50,7 +50,9 @@ class MinerProcessManager(
     suspend fun start(
         session: TwitchSession,
         integrityBridgeUrl: String,
-        integrityBridgeSecret: String
+        integrityBridgeSecret: String,
+        badgesEnabled: Boolean = true,
+        dropsEnabled: Boolean = true
     ): Result<Int> = withContext(Dispatchers.IO) {
         stop()
         val binary = resolveBinaryFile()
@@ -105,6 +107,8 @@ class MinerProcessManager(
             put("NO_CONFIG_EDITOR", "true")
             put("SKIP_UNAUTH", "true")
             put("BIND_HOST", "127.0.0.1")
+            put("LOOTLY_BADGES_ENABLED", badgesEnabled.toString())
+            put("LOOTLY_DROPS_ENABLED", dropsEnabled.toString())
             if (dnsServers.isNotEmpty()) {
                 put("ANDROID_DNS_SERVERS", dnsServers.joinToString(","))
             }

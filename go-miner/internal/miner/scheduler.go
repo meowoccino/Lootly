@@ -50,6 +50,9 @@ func (m *Miner) runMinuteWatcher(ctx context.Context) error {
 		case <-ctx.Done():
 			return ctx.Err()
 		case <-ticker.C:
+			if m.IsWatchPaused() {
+				continue
+			}
 			streamers := m.getStreamers()
 			set := twitch.SelectWatchSet(streamers, m.watchOptions())
 			toWatch := set.Streamers
@@ -179,6 +182,9 @@ func (m *Miner) runContextRefresh(ctx context.Context) error {
 		case <-ctx.Done():
 			return ctx.Err()
 		case <-ticker.C:
+			if m.IsWatchPaused() {
+				continue
+			}
 			streamers := m.getStreamers()
 			for _, s := range streamers {
 				if ctx.Err() != nil {

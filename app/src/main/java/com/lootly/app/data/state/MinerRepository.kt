@@ -44,6 +44,95 @@ class MinerRepository(
         }
     }
 
+    fun syncActiveCampaignFromApi(apiCampaign: ActiveBadgeCampaign?) {
+        _status.update { current ->
+            if (apiCampaign == null) {
+                val nextState = when {
+                    current.runState in setOf(
+                        MinerRunState.PAUSED_TWITCH_OPEN,
+                        MinerRunState.PAUSED_MANUAL,
+                        MinerRunState.STOPPED,
+                        MinerRunState.ERROR
+                    ) -> current.runState
+                    current.eligibleCampaignCount == 0 -> MinerRunState.STANDBY_NO_BADGES
+                    else -> MinerRunState.SCANNING_BADGES
+                }
+                return@update current.copy(runState = nextState, activeCampaign = null)
+            }
+
+            val existing = current.activeCampaign
+            val sameSession = existing != null &&
+                existing.channelLogin.equals(apiCampaign.channelLogin, ignoreCase = true) &&
+                (existing.campaignName.equals(apiCampaign.campaignName, ignoreCase = true) ||
+                    existing.badgeName.equals(apiCampaign.badgeName, ignoreCase = true))
+
+            val merged = if (sameSession && existing != null) {
+                if (apiCampaign.requiredMinutes <= 0) {
+                    val keepBadgeName = if (
+                        existing.badgeName.isNotBlank() &&
+                        !existing.badgeName.equals("Watch-Time Badge", ignoreCase = true) &&
+                        (apiCampaign.badgeName.isBlank() || apiCampaign.badgeName.equals(apiCampaign.campaignName, ignoreCase = true))
+                    ) {
+                        existing.badgeName
+                    } else {
+                        apiCampaign.badgeName
+                    }
+                    val matchedEligible = current.eligibleBadges.firstOrNull {
+                        it.badgeName.equals(keepBadgeName, ignoreCase = true)
+                    }
+                    apiCampaign.copy(
+                        badgeName = keepBadgeName,
+                        category = apiCampaign.category.ifBlank { existing.category },
+                        badgeImageUrl = apiCampaign.badgeImageUrl ?: existing.badgeImageUrl ?: matchedEligible?.badgeImageUrl,
+                        watchedMinutes = existing.watchedMinutes,
+                        requiredMinutes = if (existing.requiredMinutes > 0) existing.requiredMinutes else (matchedEligible?.requiredMinutes ?: 0),
+                        progressPercent = existing.progressPercent,
+                        isClaimable = existing.isClaimable,
+                        isClaimed = existing.isClaimed
+                    )
+                } else if (existing.badgeName.equals(apiCampaign.badgeName, ignoreCase = true)) {
+                    apiCampaign.copy(
+                        category = apiCampaign.category.ifBlank { existing.category },
+                        badgeImageUrl = apiCampaign.badgeImageUrl ?: existing.badgeImageUrl,
+                        watchedMinutes = maxOf(apiCampaign.watchedMinutes, existing.watchedMinutes),
+                        progressPercent = maxOf(apiCampaign.progressPercent, existing.progressPercent),
+                        isClaimable = apiCampaign.isClaimable || existing.isClaimable,
+                        isClaimed = apiCampaign.isClaimed || existing.isClaimed
+                    )
+                } else {
+                    val matchedEligible = current.eligibleBadges.firstOrNull {
+                        it.badgeName.equals(apiCampaign.badgeName, ignoreCase = true)
+                    }
+                    apiCampaign.copy(
+                        category = apiCampaign.category.ifBlank { existing.category },
+                        badgeImageUrl = apiCampaign.badgeImageUrl ?: matchedEligible?.badgeImageUrl ?: existing.badgeImageUrl
+                    )
+                }
+            } else {
+                val matchedEligible = current.eligibleBadges.firstOrNull {
+                    it.badgeName.equals(apiCampaign.badgeName, ignoreCase = true)
+                }
+                apiCampaign.copy(
+                    badgeImageUrl = apiCampaign.badgeImageUrl ?: matchedEligible?.badgeImageUrl,
+                    requiredMinutes = if (apiCampaign.requiredMinutes > 0) apiCampaign.requiredMinutes else (matchedEligible?.requiredMinutes ?: 0)
+                )
+            }
+
+            val nextState = if (current.runState in setOf(
+                    MinerRunState.PAUSED_TWITCH_OPEN,
+                    MinerRunState.PAUSED_MANUAL,
+                    MinerRunState.STOPPED,
+                    MinerRunState.ERROR
+                )
+            ) {
+                current.runState
+            } else {
+                MinerRunState.MINING_ACTIVE
+            }
+            current.copy(runState = nextState, activeCampaign = merged)
+        }
+    }
+
     fun updateActiveCampaign(campaign: ActiveBadgeCampaign?) {
         _status.update { current ->
             val nextState = if (current.runState in setOf(
@@ -154,7 +243,7 @@ class MinerRepository(
             val updatedActive = if (active != null && active.badgeName.equals(item.badgeName, ignoreCase = true)) {
                 active.copy(
                     badgeImageUrl = active.badgeImageUrl ?: item.badgeImageUrl,
-                    requiredMinutes = item.requiredMinutes
+                    requiredMinutes = if (active.requiredMinutes > 0) active.requiredMinutes else item.requiredMinutes
                 )
             } else {
                 active
@@ -249,22 +338,15 @@ class MinerRepository(
                 active.isClaimed ||
                 active.progressPercent >= 100
 
-            val nextActive = if (activeMatchesClaimed) {
-                remainingEligible.firstOrNull()?.let { next ->
-                    ActiveBadgeCampaign(
-                        badgeName = next.badgeName,
-                        campaignName = next.campaignName,
-                        channelLogin = active?.channelLogin.orEmpty(),
-                        category = next.gameName.ifBlank { active?.category.orEmpty() },
-                        badgeImageUrl = next.badgeImageUrl,
-                        requiredMinutes = next.requiredMinutes
-                    )
-                }
+            val nextActive = if (activeMatchesClaimed) null else active
+            val nextState = if (nextActive == null && current.runState == MinerRunState.MINING_ACTIVE) {
+                MinerRunState.SCANNING_BADGES
             } else {
-                active
+                current.runState
             }
 
             current.copy(
+                runState = nextState,
                 activeCampaign = nextActive,
                 eligibleBadges = remainingEligible,
                 claimedBadges = nextClaimed,

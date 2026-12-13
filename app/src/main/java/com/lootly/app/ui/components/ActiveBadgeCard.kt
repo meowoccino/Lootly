@@ -121,10 +121,8 @@ fun ActiveBadgeCard(
             runCatching {
                 val arr = org.json.JSONArray()
                 keys.forEach { k ->
-                    k.split("::").forEach { part ->
-                        val clean = part.trim()
-                        if (clean.isNotEmpty()) arr.put(clean)
-                    }
+                    val clean = k.trim()
+                    if (clean.isNotEmpty()) arr.put(clean)
                 }
                 java.io.File(context.filesDir, "hidden_campaigns.json").writeText(arr.toString())
             }
@@ -170,21 +168,50 @@ fun ActiveBadgeCard(
         val base = raw.filter { item ->
             if (item.isDrop) dropsEnabled else badgesEnabled
         }
-        base.sortedWith(
-            compareBy<EligibleBadgeItem> {
-                val k = "${it.campaignName}::${it.badgeName}"
-                k in hiddenKeys
-            }.thenByDescending {
-                !pinned.isNullOrBlank() &&
-                    (it.badgeName.equals(pinned, ignoreCase = true) ||
-                        it.campaignName.equals(pinned, ignoreCase = true))
-            }.thenByDescending {
-                c != null && it.badgeName.equals(c.badgeName, ignoreCase = true)
-            }.thenByDescending { it.isLinked }
-                .thenBy { it.isDrop }
-                .thenBy { it.endsAtIso.ifBlank { "9999-12-31T23:59:59Z" } }
-                .thenBy { it.requiredMinutes }
-        )
+        val originalOrder = base.withIndex().associate { (idx, item) ->
+            "${item.campaignName}::${item.badgeName}" to idx
+        }
+        val linkedBase = base.filter { it.isLinked && "${it.campaignName}::${it.badgeName}" !in hiddenKeys }
+        val pinnedTopKey = if (!pinned.isNullOrBlank()) {
+            val matched = linkedBase.firstOrNull { it.badgeName.equals(pinned, ignoreCase = true) }
+                ?: linkedBase.firstOrNull { it.campaignName.equals(pinned, ignoreCase = true) }
+            matched?.let { "${it.campaignName}::${it.badgeName}" }
+        } else null
+        val activeTopKey = if (c != null) {
+            val matched = linkedBase.firstOrNull { it.badgeName.equals(c.badgeName, ignoreCase = true) }
+                ?: linkedBase.firstOrNull { it.campaignName.equals(c.campaignName, ignoreCase = true) }
+            matched?.let { "${it.campaignName}::${it.badgeName}" }
+        } else null
+
+        base.sortedWith(Comparator { a, b ->
+            val keyA = "${a.campaignName}::${a.badgeName}"
+            val keyB = "${b.campaignName}::${b.badgeName}"
+            val hidA = keyA in hiddenKeys
+            val hidB = keyB in hiddenKeys
+            if (hidA != hidB) return@Comparator hidA.compareTo(hidB)
+
+            val pinA = pinnedTopKey != null && keyA == pinnedTopKey
+            val pinB = pinnedTopKey != null && keyB == pinnedTopKey
+            if (pinA != pinB) return@Comparator pinB.compareTo(pinA)
+
+            val actA = activeTopKey != null && keyA == activeTopKey
+            val actB = activeTopKey != null && keyB == activeTopKey
+            if (actA != actB) return@Comparator actB.compareTo(actA)
+
+            if (a.isLinked != b.isLinked) return@Comparator b.isLinked.compareTo(a.isLinked)
+            if (a.isDrop != b.isDrop) return@Comparator a.isDrop.compareTo(b.isDrop)
+
+            val endA = a.endsAtIso.ifBlank { "9999-12-31T23:59:59Z" }
+            val endB = b.endsAtIso.ifBlank { "9999-12-31T23:59:59Z" }
+            val endCmp = endA.compareTo(endB)
+            if (endCmp != 0) return@Comparator endCmp
+
+            if (!a.campaignName.equals(b.campaignName, ignoreCase = true)) {
+                val reqCmp = a.requiredMinutes.compareTo(b.requiredMinutes)
+                if (reqCmp != 0) return@Comparator reqCmp
+            }
+            (originalOrder[keyA] ?: 0).compareTo(originalOrder[keyB] ?: 0)
+        })
     }
 
     val targetFraction = if (active != null) {
@@ -436,20 +463,21 @@ fun ActiveBadgeCard(
                 }
             }
 
-            // Design #8: Hero Accordion Dropdown
-            val highlightedKey = remember(sortedEligible, active, pinned) {
-                val linked = sortedEligible.filter { it.isLinked }
-                val matched = when {
-                    !pinned.isNullOrBlank() ->
-                        linked.firstOrNull { it.badgeName.equals(pinned, ignoreCase = true) }
-                            ?: linked.firstOrNull { it.campaignName.equals(pinned, ignoreCase = true) }
-                    active != null ->
-                        linked.firstOrNull { it.badgeName.equals(active.badgeName, ignoreCase = true) }
-                            ?: linked.firstOrNull { it.campaignName.equals(active.campaignName, ignoreCase = true) }
-                    else -> null
-                }
+            val activeRowKey = remember(sortedEligible, active, hiddenKeys) {
+                if (active == null) return@remember null
+                val linked = sortedEligible.filter { it.isLinked && "${it.campaignName}::${it.badgeName}" !in hiddenKeys }
+                val matched = linked.firstOrNull { it.badgeName.equals(active.badgeName, ignoreCase = true) }
+                    ?: linked.firstOrNull { it.campaignName.equals(active.campaignName, ignoreCase = true) }
                 matched?.let { "${it.campaignName}::${it.badgeName}" }
             }
+            val pinnedRowKey = remember(sortedEligible, pinned, hiddenKeys) {
+                if (pinned.isNullOrBlank()) return@remember null
+                val linked = sortedEligible.filter { it.isLinked && "${it.campaignName}::${it.badgeName}" !in hiddenKeys }
+                val matched = linked.firstOrNull { it.badgeName.equals(pinned, ignoreCase = true) }
+                    ?: linked.firstOrNull { it.campaignName.equals(pinned, ignoreCase = true) }
+                matched?.let { "${it.campaignName}::${it.badgeName}" }
+            }
+            val highlightedKey = activeRowKey ?: pinnedRowKey
 
             val maxListHeight = minOf(sortedEligible.size * 58, 220).dp
             val wantOpen = eligibleExpanded && sortedEligible.isNotEmpty()
@@ -496,10 +524,9 @@ fun ActiveBadgeCard(
                         ) { index, item ->
                             val itemKey = "${item.campaignName}::${item.badgeName}"
                             val isHidden = itemKey in hiddenKeys
+                            val isActiveRow = itemKey == activeRowKey && !isHidden
+                            val isPinned = itemKey == pinnedRowKey && !isHidden
                             val isHighlighted = itemKey == highlightedKey && !isHidden
-                            val isPinned = !pinned.isNullOrBlank() &&
-                                (item.badgeName.equals(pinned, ignoreCase = true) ||
-                                    (isHighlighted && item.campaignName.equals(pinned, ignoreCase = true)))
                             val isUnlinked = item.isDrop && !item.isLinked && !isHighlighted
                             val isExpiringSoon = remember(item.endsAtIso) {
                                 isEndingWithin24Hours(item.endsAtIso)
@@ -508,26 +535,21 @@ fun ActiveBadgeCard(
 
                             val currentIsHidden by androidx.compose.runtime.rememberUpdatedState(isHidden)
                             val currentItemKey by androidx.compose.runtime.rememberUpdatedState(itemKey)
-                            val currentIsHighlighted by androidx.compose.runtime.rememberUpdatedState(isHighlighted)
-                            val currentSortedEligible by androidx.compose.runtime.rememberUpdatedState(sortedEligible)
+                            val currentIsPinned by androidx.compose.runtime.rememberUpdatedState(isPinned)
+                            val currentPinned by androidx.compose.runtime.rememberUpdatedState(pinned)
                             val swipeState = rememberSwipeToDismissBoxState(
                                 positionalThreshold = { totalDistance -> totalDistance * 0.45f },
                                 confirmValueChange = { value ->
                                     if (!currentIsHidden && value == SwipeToDismissBoxValue.EndToStart) {
                                         toggleHiddenKey(currentItemKey)
-                                        if (currentIsHighlighted) {
-                                            val nextTarget = currentSortedEligible.firstOrNull { candidate ->
-                                                val ck = "${candidate.campaignName}::${candidate.badgeName}"
-                                                ck != currentItemKey &&
-                                                    ck !in hiddenKeysState.value &&
-                                                    (!candidate.isDrop || candidate.isLinked)
-                                            }
-                                            if (nextTarget != null) {
-                                                onPinBadge(nextTarget.badgeName)
-                                            }
+                                        if (!currentPinned.isNullOrBlank() && currentIsPinned) {
+                                            onPinBadge(null)
+                                        } else {
+                                            onForceRefreshBadges()
                                         }
                                     } else if (currentIsHidden && value == SwipeToDismissBoxValue.StartToEnd) {
                                         toggleHiddenKey(currentItemKey)
+                                        onForceRefreshBadges()
                                     }
                                     false
                                 }
@@ -659,7 +681,7 @@ fun ActiveBadgeCard(
                                     )
                                     Spacer(modifier = Modifier.width(5.dp))
                                 }
-                                val shownMinutes = if (isHighlighted && !isUnlinked && active != null && active.remainingMinutes > 0) {
+                                val shownMinutes = if (isActiveRow && !isUnlinked && active != null && active.remainingMinutes > 0) {
                                     active.remainingMinutes
                                 } else {
                                     item.requiredMinutes

@@ -16,6 +16,7 @@ import com.lootly.app.data.model.ActiveBadgeCampaign
 import com.lootly.app.data.model.EligibleBadgeItem
 import com.lootly.app.data.model.LogLevel
 import com.lootly.app.data.model.MinerRunState
+import com.lootly.app.engine.ActiveCampaignFetchResult
 import com.lootly.app.engine.MinerControlClient
 import com.lootly.app.engine.MinerLogParser
 import com.lootly.app.engine.MinerProcessManager
@@ -110,7 +111,18 @@ class MinerForegroundService : Service() {
             ACTION_SET_FILTERS -> {
                 val badges = intent.getBooleanExtra(EXTRA_BADGES, true)
                 val drops = intent.getBooleanExtra(EXTRA_DROPS, true)
-                serviceScope.launch { processManager?.setFilters(badges, drops) }
+                serviceScope.launch {
+                    val pm = processManager ?: return@launch
+                    if (pm.setFilters(badges, drops)) {
+                        delay(1_500L)
+                        if (pm.isRunning) {
+                            when (val res = controlClient.fetchActiveBadgeCampaignResult(pm.analyticsPort, pm.apiKey)) {
+                                is ActiveCampaignFetchResult.Success -> app.minerRepository.syncActiveCampaignFromApi(res.campaign)
+                                ActiveCampaignFetchResult.Failure -> Unit
+                            }
+                        }
+                    }
+                }
                 return START_STICKY
             }
             ACTION_START, null -> {
@@ -205,13 +217,18 @@ class MinerForegroundService : Service() {
         startUsageMonitor()
 
         serviceScope.launch {
-            val result = pm.start(session, httpServer.endpointUrl, httpServer.secret)
+            val badges = app.sessionStore.badgesEnabled.value
+            val drops = app.sessionStore.dropsEnabled.value
+            val result = pm.start(
+                session = session,
+                integrityBridgeUrl = httpServer.endpointUrl,
+                integrityBridgeSecret = httpServer.secret,
+                badgesEnabled = badges,
+                dropsEnabled = drops
+            )
             if (result.isSuccess) {
                 app.minerRepository.updateRunState(MinerRunState.SCANNING_BADGES)
                 startApiSyncLoop()
-                // Sync persisted Badges/Drops filter preferences once Go control API is listening
-                val badges = app.sessionStore.badgesEnabled.value
-                val drops = app.sessionStore.dropsEnabled.value
                 if (!badges || !drops) {
                     launch {
                         repeat(5) {
@@ -333,14 +350,9 @@ class MinerForegroundService : Service() {
                 delay(API_POLL_INTERVAL_MS)
                 val pm = processManager ?: continue
                 if (!pm.isRunning) continue
-                val campaign = controlClient.fetchActiveBadgeCampaign(pm.analyticsPort, pm.apiKey)
-                if (campaign != null) {
-                    app.minerRepository.updateActiveCampaign(campaign)
-                } else {
-                    val state = app.minerRepository.status.value.runState
-                    if (state == MinerRunState.SCANNING_BADGES || state == MinerRunState.STANDBY_NO_BADGES) {
-                        app.minerRepository.updateActiveCampaign(null)
-                    }
+                when (val res = controlClient.fetchActiveBadgeCampaignResult(pm.analyticsPort, pm.apiKey)) {
+                    is ActiveCampaignFetchResult.Success -> app.minerRepository.syncActiveCampaignFromApi(res.campaign)
+                    ActiveCampaignFetchResult.Failure -> Unit
                 }
             }
         }
